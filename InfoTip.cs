@@ -166,7 +166,7 @@ static class InfoTip
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Text = "Cropodile";
+            Text = Application.ProductName;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
             int pad = Px(12);
             var size = TextRenderer.MeasureText(_text, _font, new Size(Px(300), 0), Flags);
