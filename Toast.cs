@@ -97,10 +97,12 @@ sealed class Toast : Form
         {
             int icon = Px(32);
             _iconRect = new Rectangle(pad, pad + Px(2), icon, icon);
-            int x = _iconRect.Right + Px(12), textW = width - x - pad - Px(24);
+            int x = _iconRect.Right + Px(12), textW = width - x - pad; // the close button only covers the title row
             var flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-            int dh = _detail.Length == 0 ? 0 : Math.Min(TextRenderer.MeasureText(_detail, small, new Size(textW, 0), flags).Height, small.Height * 3);
-            _detailRect = new Rectangle(x, pad + titleFont.Height + Px(3), textW + Px(24), dh);
+            // At most 3 lines, measured as real lines (line spacing is taller than Font.Height, so 3 x Height cut the last one).
+            int threeLines = TextRenderer.MeasureText("A\nA\nA", small, new Size(textW, 0), flags).Height;
+            int dh = _detail.Length == 0 ? 0 : Math.Min(TextRenderer.MeasureText(_detail, small, new Size(textW, 0), flags).Height, threeLines);
+            _detailRect = new Rectangle(x, pad + titleFont.Height + Px(3), textW, dh);
             height = Math.Max(_iconRect.Bottom, _detailRect.Bottom) + pad + Px(2);
             if (linkW > 0) { _linkRect = new Rectangle(x, _detailRect.Bottom + Px(6), linkW, small.Height); height = _linkRect.Bottom + pad; }
         }
