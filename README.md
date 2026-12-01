@@ -96,12 +96,16 @@ underlined Alt shortcuts).
 ### Updates
 
 Settings > Advanced settings > Updates shows your version. ShareKM checks GitHub for a newer release a few seconds after
-it starts, once a day and each time Settings opens. A new version shows a notification and an **Update available** badge next to Advanced settings. **Check for updates** asks
-right away; **Update to x.y.z** downloads `ShareKM.exe` from the
-[latest release](https://github.com/Yukisando/ShareKM/releases/latest), checks its SHA-256 against
-the digest GitHub publishes, replaces the exe in place and restarts ShareKM (as administrator if
-it was). The previous exe is kept as `ShareKM.exe.old` until the next start. ShareKM needs write
-access to the folder the exe is in. Update both PCs.
+it starts, once a day and each time Settings opens. A new version shows an **Update available!** card (click it to
+update right away, right-click it to open Settings) and an **Update available** badge next to Advanced settings.
+**Check for updates** asks right away; **Update to x.y.z** downloads `ShareKM.exe` from the
+[latest release](https://github.com/Yukisando/ShareKM/releases/latest) as `ShareKM.exe.new`, checks its SHA-256
+against the digest GitHub publishes, starts it and quits. The new copy waits for the old one to close, copies itself
+over `ShareKM.exe` and starts it (as administrator if it was). The first start of a new version shows a **ShareKM
+updated!** card (click: what's new). ShareKM needs write access to the folder the exe is in. Update both PCs.
+
+Notifications (connected, switching, warnings) are small ShareKM cards in the corner of the screen, in the same look
+as Settings; click one to open Settings. The (i) next to a section or option explains it.
 
 The only thing ShareKM sends to GitHub is the request for the latest release (with a `ShareKM/x.y.z`
 user agent).

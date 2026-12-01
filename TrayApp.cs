@@ -19,6 +19,9 @@ sealed class Config
     // Cues when this PC's screen becomes the one the keyboard and mouse drive. See ActiveCue.
     public bool FlashOnActive { get; set; } = true;
     public bool ChimeOnActive { get; set; } = true;
+    // The version that last ran, to say "installed" / "updated" once.
+    public string LastVersion { get; set; } = "";
+    [JsonIgnore] public bool IsNew { get; private set; } // no config file yet: first run
 
     public static readonly string FilePath = Environment.GetEnvironmentVariable("SHAREKM_CONFIG") is { Length: > 0 } f ? f
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShareKM", "config.json");
@@ -31,8 +34,8 @@ sealed class Config
             if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath));
         }
         catch { }
-        var c = new Config();
-        if (!File.Exists(FilePath)) c.Save();
+        var c = new Config { IsNew = !File.Exists(FilePath) };
+        if (c.IsNew) c.Save();
         return c;
     }
 
@@ -58,6 +61,7 @@ sealed class Config
                     case "runasadmin": c.RunAsAdmin = Bool(v, c.RunAsAdmin); break;
                     case "flashonactive": c.FlashOnActive = Bool(v, c.FlashOnActive); break;
                     case "chimeonactive": c.ChimeOnActive = Bool(v, c.ChimeOnActive); break;
+                    case "lastversion" when v.ValueKind == JsonValueKind.String: c.LastVersion = v.GetString()!; break;
                 }
             }
         }
@@ -147,6 +151,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _icon = new NotifyIcon { ContextMenuStrip = menu, Visible = true };
         _icon.DoubleClick += (_, _) => ShowSettings();
         _icon.BalloonTipClicked += (_, _) => ShowSettings();
+        Toast.AppIcon = size => Glyph.Render(size, Glyph.Blue);
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
         _clipWindow = new ClipWindow(OnLocalClipboard);
@@ -173,6 +178,8 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _discovery.Start(_cfg.Port, bind: bind);
         if (_passphrase.Length > 0) _ = UseKey(_passphrase);
 
+        var welcome = Welcome();
+        bool warned = true;
         if (_kbHook == IntPtr.Zero || _mouseHook == IntPtr.Zero)
             Balloon("ShareKM", "Could not install the keyboard/mouse hooks; switching will not work.", ToolTipIcon.Error);
         else if (_passphrase.Length == 0)
@@ -184,11 +191,68 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         }
         else if (_cfg.RunAsAdmin && !Elevation.IsElevated && !relaunched)
             Balloon("Not running as administrator", "Administrator mode is on, but ShareKM started without it. Open Settings to restart it as administrator.");
-        else if (string.IsNullOrWhiteSpace(_cfg.Peer))
-            Balloon("ShareKM is running", "Double-click the tray icon to pick the other computer.");
+        else
+        {
+            warned = false;
+            if (string.IsNullOrWhiteSpace(_cfg.Peer) && welcome == null)
+                Balloon("ShareKM is running", "Double-click the tray icon to pick the other computer.");
+        }
+        if (welcome != null && !warned) _ = ShowWelcome(welcome.Value);
         _ = InitAutostart();
         _ = UpdateLoop();
         if (showSettings) ShowSettings();
+    }
+
+    // ---- welcome and update cards ----
+
+    // First run of this version: "installed" on a fresh PC, "updated" after an update. Remembered, so it shows once.
+    bool? Welcome()
+    {
+        var current = Updater.Current;
+        bool? updated = _cfg.IsNew ? false
+            : !Version.TryParse(_cfg.LastVersion, out var last) || last < current ? true
+            : null;
+        if (_cfg.LastVersion != current.ToString())
+        {
+            _cfg.LastVersion = current.ToString();
+            _cfg.Save();
+        }
+        return updated;
+    }
+
+    static Bitmap CardIcon() => Glyph.Render((int)(88 * Toast.ScaleAt()), Glyph.Blue);
+
+    async Task ShowWelcome(bool updated)
+    {
+        await Task.Delay(600); // let the tray icon settle first
+        var v = Updater.Current.ToString(3);
+        using var icon = CardIcon();
+        if (updated)
+            Toast.Show("ShareKM updated!", $"Version {v}  ·  Click to see what's new", new ToastOptions
+            {
+                Picture = icon,
+                Click = () => Updater.OpenUrl($"https://github.com/{Updater.Repo}/releases/tag/v{v}"),
+                RightClick = ShowSettings,
+            });
+        else
+            Toast.Show("ShareKM installed!", "Click to pick the other computer", new ToastOptions { Picture = icon, Click = ShowSettings });
+    }
+
+    // A new release: click the card to update now (ShareKM downloads it and restarts), right-click to open Settings.
+    void ShowUpdateAvailable(Updater.Release r)
+    {
+        using var icon = CardIcon();
+        Toast.Show("Update available!", $"ShareKM {r.Version.ToString(3)}  ·  Click to update now", new ToastOptions
+        {
+            Picture = icon,
+            Click = () =>
+            {
+                Toast.Show("Updating ShareKM...", "It restarts by itself in a moment. Update the other PC too.", new ToastOptions { RightClick = ShowSettings });
+                _ = InstallUpdate();
+            },
+            RightClick = ShowSettings,
+            ShowMs = 12000,
+        });
     }
 
     // ---- updates ----
@@ -229,7 +293,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             if (_update != null && quiet && _announced != _update.Version)
             {
                 _announced = _update.Version;
-                Balloon($"ShareKM {_update.Version} is available", "Click here or open Settings to update. Update both PCs.");
+                ShowUpdateAvailable(_update);
             }
         }
         catch (Exception e)
@@ -261,6 +325,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _installing = false;
         _updateError = err;
         UpdateUi();
+        ShowError(err); // also when Settings is closed (the update can start from the card)
     }
 
     // ---- administrator mode and startup ----
@@ -846,8 +911,13 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         return s != null ? new Icon(s) : SystemIcons.Application;
     }
 
+    // Every notification is a ShareKM toast (same look as Settings); a click opens Settings.
     void Balloon(string title, string text, ToolTipIcon kind = ToolTipIcon.Info) =>
-        _icon.ShowBalloonTip(3000, title, text, kind);
+        Toast.Show(title, text, new ToastOptions
+        {
+            Kind = kind switch { ToolTipIcon.Error => ToastKind.Error, ToolTipIcon.Warning => ToastKind.Warning, _ => ToastKind.Info },
+            Click = ShowSettings,
+        });
 
     void ShowError(string msg)
     {

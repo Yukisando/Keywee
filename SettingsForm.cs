@@ -140,9 +140,8 @@ sealed class SettingsForm : Form
         _connect = MakeButton("&Connect", true, (_, _) => Connect());
         others.Controls.Add(_address, 0, 1);
         others.Controls.Add(_connect, 1, 1);
-        Span(others, Lbl("Pick a computer above or type its address. Connecting from either PC is enough, and it is remembered.",
-            Theme.Caption, true, Inner, new Padding(0, 8, 0, 0)), 2);
-        Section(left, "Other computers", others);
+        Section(left, "Other computers", others,
+            info: "Pick a computer above or type its address. Connecting from either PC is enough, and it is remembered.");
 
         // ---- right column: pairing and preferences ----
         var right = Column();
@@ -170,19 +169,19 @@ sealed class SettingsForm : Form
         _apply.Margin = new Padding(8, 8, 0, 0);
         _security.Controls.Add(secButtons, 0, 1);
         _security.Controls.Add(_apply, 1, 1);
-        Span(_security, Lbl("Use the same passphrase on both PCs.", Theme.Caption, true, Inner, new Padding(0, 8, 0, 12)), 2);
         _secStatus.Font = Theme.Body;
         _secStatus.Anchor = AnchorStyles.Left;
+        _secStatus.Margin = new Padding(0, 12, 0, 0);
         Span(_security, _secStatus, 3);
         _secHint = Lbl("", Theme.Caption, true, Inner, new Padding(0, 8, 0, 0));
         Span(_security, _secHint, 4);
-        Section(right, "Security", _security, first: true);
+        Section(right, "Security", _security, first: true,
+            info: "Use the same passphrase on both PCs. Generate makes a strong one, Copy puts it on the clipboard to paste on the other PC. Everything sent between the PCs is encrypted with it.");
 
 
         // General: the few settings most people touch. Everything else waits under Advanced.
         var general = new Card();
-        var hkLabel = Lbl("Switch hotkey", Theme.Body, false, 0, Padding.Empty);
-        hkLabel.Anchor = AnchorStyles.Left;
+        var hkLabel = Labeled("Switch hotkey", "Moves control between the PCs. Holding Esc for 3 seconds always brings it back.", Theme.Body, Padding.Empty);
         var hkRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Right };
         _hotkey.Font = Theme.BodyStrong;
         _hotkey.MinimumSize = new Size(72, 30);
@@ -193,11 +192,8 @@ sealed class SettingsForm : Form
         hkRow.Controls.Add(_record);
         general.Controls.Add(hkLabel, 0, 0);
         general.Controls.Add(hkRow, 1, 0);
-        Span(general, Lbl("Moves control between the PCs. Holding Esc for 3 seconds always brings it back.",
-            Theme.Caption, true, Inner, new Padding(0, 8, 0, 0)), 1);
-
         _startup.CheckedChanged += async (_, _) => { await _app.SetStartWithWindows(_startup.Checked); RefreshState(); };
-        Span(general, ToggleRow("Start with Windows", _startup, 16), 2);
+        Span(general, ToggleRow("Start with Windows", _startup, 12), 2);
         // Which PC is active: a glow around this PC's screens and/or a sound from its speakers.
         _flash.CheckedChanged += (_, _) => _app.SetActiveCues(_flash.Checked, _chime.Checked);
         _chime.CheckedChanged += (_, _) => _app.SetActiveCues(_flash.Checked, _chime.Checked);
@@ -325,13 +321,27 @@ sealed class SettingsForm : Form
         return t;
     }
 
-    static void Section(TableLayoutPanel column, string title, Card card, bool first = false)
+    static void Section(TableLayoutPanel column, string title, Card card, bool first = false, string? info = null)
     {
-        column.Controls.Add(Lbl(title, Theme.Subtitle, false, 0, new Padding(2, first ? 16 : 20, 0, 8)));
+        column.Controls.Add(Labeled(title, info, Theme.Subtitle, new Padding(2, first ? 16 : 20, 0, 8)));
         card.MinimumSize = new Size(CardWidth, 0);
         card.MaximumSize = new Size(CardWidth, 0);
         card.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         column.Controls.Add(card);
+    }
+
+    // A label, followed by an (i) with more to say when there is any (help lives there, not in caption paragraphs).
+    static Control Labeled(string text, string? info, Font font, Padding margin)
+    {
+        var label = Lbl(text, font, false, 0, Padding.Empty);
+        label.Anchor = AnchorStyles.Left;
+        if (info == null) { label.Margin = margin; return label; }
+        var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 1, Margin = margin, Anchor = AnchorStyles.Left };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.Controls.Add(label, 0, 0);
+        row.Controls.Add(new InfoIcon { Info = info, AccessibleName = $"More about {text}" }, 1, 0);
+        return row;
     }
 
     // A label on the left and a switch on the right, across the whole card.

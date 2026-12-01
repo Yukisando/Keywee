@@ -6,7 +6,7 @@ sealed record Palette(bool Dark, Color Window, Color Card, Color CardBorder, Col
     Color TextDisabled, Color Control, Color ControlHover, Color ControlPressed, Color ControlBorder, Color ControlStrong,
     Color Selection, Color Accent, Color AccentHover, Color AccentPressed, Color OnAccent);
 
-// Windows 11 light/dark colours (approximating the WinUI tokens), the user's accent colour and Segoe UI Variable fonts.
+// Windows 11 light/dark colours (approximating the WinUI tokens), the user's accent colour and the Cooldown Sans font.
 static class Theme
 {
     public static bool? ForceDark { get; set; } // previews
@@ -84,17 +84,42 @@ static class Theme
 
     static readonly Dictionary<(float, bool, bool), Font> Fonts = [];
 
+    // Cooldown Sans, ColdSnap's own typeface, embedded in the exe as two static instances (Regular and SemiBold, each
+    // its own family). They are registered twice: with GDI (AddFontMemResourceEx) so TextRenderer finds them by
+    // name, and in a PrivateFontCollection so GDI+ can make Font objects from them. Segoe UI is the fallback.
+    static readonly System.Drawing.Text.PrivateFontCollection Embedded = LoadEmbedded();
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr AddFontMemResourceEx(IntPtr font, uint size, IntPtr pdv, ref uint count);
+
+    static System.Drawing.Text.PrivateFontCollection LoadEmbedded()
+    {
+        var pfc = new System.Drawing.Text.PrivateFontCollection();
+        foreach (var name in new[] { "Cooldown-Regular.ttf", "Cooldown-SemiBold.ttf" })
+        {
+            try
+            {
+                using var s = typeof(Theme).Assembly.GetManifestResourceStream(name);
+                if (s == null) continue;
+                var bytes = new byte[s.Length];
+                s.ReadExactly(bytes);
+                var mem = System.Runtime.InteropServices.Marshal.AllocCoTaskMem(bytes.Length); // kept for the process lifetime
+                System.Runtime.InteropServices.Marshal.Copy(bytes, 0, mem, bytes.Length);
+                uint count = 0;
+                AddFontMemResourceEx(mem, (uint)bytes.Length, IntPtr.Zero, ref count);
+                pfc.AddMemoryFont(mem, bytes.Length);
+            }
+            catch { }
+        }
+        return pfc;
+    }
+
     public static Font Font(float points, bool semibold = false, bool display = false)
     {
         points *= RenderScale;
         if (Fonts.TryGetValue((points, semibold, display), out var f)) return f;
-        string[] names = (display, semibold) switch
-        {
-            (true, true) => ["Segoe UI Variable Display Semib", "Segoe UI Semibold"],
-            (true, false) => ["Segoe UI Variable Display", "Segoe UI"],
-            (false, true) => ["Segoe UI Variable Text Semibold", "Segoe UI Semibold"],
-            _ => ["Segoe UI Variable Text", "Segoe UI"],
-        };
+        var family = Embedded.Families.FirstOrDefault(x => x.Name == (semibold ? "Cooldown Sans SemiBold" : "Cooldown Sans"));
+        if (family != null) return Fonts[(points, semibold, display)] = new Font(family, points);
+        string[] names = semibold ? ["Segoe UI Variable Text Semibold", "Segoe UI Semibold"] : ["Segoe UI Variable Text", "Segoe UI"];
         foreach (var n in names)
         {
             var font = new Font(n, points);
@@ -102,6 +127,16 @@ static class Theme
             font.Dispose();
         }
         return Fonts[(points, semibold, display)] = new Font(SystemFonts.MessageBoxFont!.FontFamily, points, semibold ? FontStyle.Bold : FontStyle.Regular);
+    }
+
+    // A font sized in pixels, for surfaces drawn at a monitor's own scale (the capture overlay, the toast).
+    static readonly Dictionary<(int, bool), Font> PixelFonts = [];
+    public static Font PixelFont(float px, bool semibold = false)
+    {
+        int key = (int)Math.Round(px * 4);
+        if (PixelFonts.TryGetValue((key, semibold), out var f)) return f;
+        var basis = Font(10, semibold);
+        return PixelFonts[(key, semibold)] = new Font(basis.FontFamily, key / 4f, basis.Style, GraphicsUnit.Pixel);
     }
 
     public static Font Body => Font(10.5f);          // 14 px
