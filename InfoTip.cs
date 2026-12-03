@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
 
-namespace ShareKM;
+namespace Keywee;
 
 // A small round (i): hover it (or click it, or Enter/Space when focused) to see a short explanation in a themed
 // popup. Keeps help text out of the cards so Settings stays compact.

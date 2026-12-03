@@ -4,7 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
-namespace ShareKM;
+namespace Keywee;
 
 // LAN discovery: every instance broadcasts a beacon every 2 s on UDP 24801 and lists the others seen in the last 8 s.
 // Beacon: "SHAREKM1|<instance id>|<tcp port>|<computer name>" in UTF-8.

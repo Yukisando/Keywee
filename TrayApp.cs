@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace ShareKM;
+namespace Keywee;
 
 sealed class Config
 {
@@ -23,14 +23,21 @@ sealed class Config
     public string LastVersion { get; set; } = "";
     [JsonIgnore] public bool IsNew { get; private set; } // no config file yet: first run
 
-    public static readonly string FilePath = Environment.GetEnvironmentVariable("SHAREKM_CONFIG") is { Length: > 0 } f ? f
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShareKM", "config.json");
+    public static readonly string FilePath = Environment.GetEnvironmentVariable("KEYWEE_CONFIG") is { Length: > 0 } f ? f
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Keywee", "config.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     public static Config Load()
     {
         try
         {
+            // Before 2.0 the app was ShareKM: carry its settings over once (the passphrase stays readable, see Pairing).
+            var legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShareKM", "config.json");
+            if (!File.Exists(FilePath) && File.Exists(legacy) && Environment.GetEnvironmentVariable("KEYWEE_CONFIG") is not { Length: > 0 })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                File.Copy(legacy, FilePath);
+            }
             if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath));
         }
         catch { }
@@ -101,10 +108,11 @@ sealed record UpdateInfo(Updater.Release? Available, bool Checking, bool Install
 
 sealed class TrayApp : ApplicationContext, ISettingsHost
 {
-    const int MaxClip = 1024 * 1024, VkEscape = 0x1B;
+    const int VkEscape = 0x1B;
 
     readonly Config _cfg = Config.Load();
     readonly Link _link = new();
+    readonly PhoneHub _phones = new();
     readonly Discovery _discovery = new();
     readonly NotifyIcon _icon;
     readonly ToolStripMenuItem _status, _switch, _connectTo, _autostart;
@@ -126,7 +134,8 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     Native.POINT _lock;
     Action<Keys?>? _record;
     SettingsForm? _settings;
-    string? _lastText, _lastError;
+    string? _lastError;
+    readonly LinkedList<string> _recentClips = new(); // hashes of the last few entries seen, newest first
 
     public TrayApp(bool showSettings = false, bool relaunched = false)
     {
@@ -163,7 +172,12 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _watchdog.Start();
 
         _link.ConnectionChanged += up => _ui.Post(_ => OnConnection(up), null);
-        _link.ClipboardReceived += text => _ui.Post(_ => OnRemoteClipboard(text), null);
+        _link.ClipboardReceived += text => _ui.Post(_ => OnRemoteClipboard(ClipItem.FromText(text), _link), null);
+        _link.ImageReceived += png => _ui.Post(_ => OnRemoteClipboard(ClipItem.FromPng(png), _link), null);
+        _phones.ClipboardReceived += (p, text) => _ui.Post(_ => OnRemoteClipboard(ClipItem.FromText(text), p), null);
+        _phones.ImageReceived += (p, png) => _ui.Post(_ => OnRemoteClipboard(ClipItem.FromPng(png), p), null);
+        _phones.PhonesChanged += () => _ui.Post(_ => OnPhonesChanged(), null);
+        _phones.Error += msg => _ui.Post(_ => ShowError(msg), null);
         _link.Error += msg => _ui.Post(_ => ShowError(msg), null);
         _link.RemoteControlChanged += on => _ui.Post(_ => OnRemoteControl(on), null);
         _link.ReleaseRequested += () => _ui.Post(_ => OnReleaseRequested(), null);
@@ -172,16 +186,17 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
 
         bool unreadable = LoadPassphrase();
         UpdateUi();
-        // SHAREKM_LISTEN (like SHAREKM_CONFIG): bind to one address only, e.g. 127.0.0.1 for local trials.
-        var bind = System.Net.IPAddress.TryParse(Environment.GetEnvironmentVariable("SHAREKM_LISTEN"), out var ip) ? ip : null;
+        // KEYWEE_LISTEN (like KEYWEE_CONFIG): bind to one address only, e.g. 127.0.0.1 for local trials.
+        var bind = System.Net.IPAddress.TryParse(Environment.GetEnvironmentVariable("KEYWEE_LISTEN"), out var ip) ? ip : null;
         _link.Start(_cfg.Port, _cfg.Peer, listenOn: bind);
         _discovery.Start(_cfg.Port, bind: bind);
+        _phones.Start(_cfg.Port, bind);
         if (_passphrase.Length > 0) _ = UseKey(_passphrase);
 
         var welcome = Welcome();
         bool warned = true;
         if (_kbHook == IntPtr.Zero || _mouseHook == IntPtr.Zero)
-            Balloon("ShareKM", "Could not install the keyboard/mouse hooks; switching will not work.", ToolTipIcon.Error);
+            Balloon("Keywee", "Could not install the keyboard/mouse hooks; switching will not work.", ToolTipIcon.Error);
         else if (_passphrase.Length == 0)
         {
             Balloon("Set a passphrase to connect", unreadable
@@ -190,12 +205,12 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             showSettings = true;
         }
         else if (_cfg.RunAsAdmin && !Elevation.IsElevated && !relaunched)
-            Balloon("Not running as administrator", "Administrator mode is on, but ShareKM started without it. Open Settings to restart it as administrator.");
+            Balloon("Not running as administrator", "Administrator mode is on, but Keywee started without it. Open Settings to restart it as administrator.");
         else
         {
             warned = false;
             if (string.IsNullOrWhiteSpace(_cfg.Peer) && welcome == null)
-                Balloon("ShareKM is running", "Double-click the tray icon to pick the other computer.");
+                Balloon("Keywee is running", "Double-click the tray icon to pick the other computer.");
         }
         if (welcome != null && !warned) _ = ShowWelcome(welcome.Value);
         _ = InitAutostart();
@@ -228,26 +243,26 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         var v = Updater.Current.ToString(3);
         using var icon = CardIcon();
         if (updated)
-            Toast.Show("ShareKM updated!", $"Version {v}  ·  Click to see what's new", new ToastOptions
+            Toast.Show("Keywee updated!", $"Version {v}  ·  Click to see what's new", new ToastOptions
             {
                 Picture = icon,
                 Click = () => Updater.OpenUrl($"https://github.com/{Updater.Repo}/releases/tag/v{v}"),
                 RightClick = ShowSettings,
             });
         else
-            Toast.Show("ShareKM installed!", "Click to pick the other computer", new ToastOptions { Picture = icon, Click = ShowSettings });
+            Toast.Show("Keywee installed!", "Click to pick the other computer", new ToastOptions { Picture = icon, Click = ShowSettings });
     }
 
-    // A new release: click the card to update now (ShareKM downloads it and restarts), right-click to open Settings.
+    // A new release: click the card to update now (Keywee downloads it and restarts), right-click to open Settings.
     void ShowUpdateAvailable(Updater.Release r)
     {
         using var icon = CardIcon();
-        Toast.Show("Update available!", $"ShareKM {r.Version.ToString(3)}  ·  Click to update now", new ToastOptions
+        Toast.Show("Update available!", $"Keywee {r.Version.ToString(3)}  ·  Click to update now", new ToastOptions
         {
             Picture = icon,
             Click = () =>
             {
-                Toast.Show("Updating ShareKM...", "It restarts by itself in a moment. Update the other PC too.", new ToastOptions { RightClick = ShowSettings });
+                Toast.Show("Updating Keywee...", "It restarts by itself in a moment. Update the other PC too.", new ToastOptions { RightClick = ShowSettings });
                 _ = InstallUpdate();
             },
             RightClick = ShowSettings,
@@ -335,6 +350,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     // An elevated copy puts "Start with Windows" on the right mechanism (task when administrator mode is on).
     async Task InitAutostart()
     {
+        await Task.Run(Autostart.MigrateLegacy);
         _autostartOn = await Task.Run(Autostart.IsEnabled);
         if (_autostartOn && Elevation.IsElevated)
         {
@@ -358,7 +374,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         if (err != null) ShowError(err);
     }
 
-    // Called after the user confirmed the warning (turning on). Restarts ShareKM at the other elevation level
+    // Called after the user confirmed the warning (turning on). Restarts Keywee at the other elevation level
     // when needed; on any failure this copy keeps running and the setting is put back.
     public async Task SetRunAsAdmin(bool on)
     {
@@ -397,9 +413,9 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
                 _cfg.Save();
             }
             if (result == Elevation.StartResult.Cancelled)
-                Balloon("Administrator mode not turned on", "Windows did not get permission, so ShareKM keeps running normally.");
+                Balloon("Administrator mode not turned on", "Windows did not get permission, so Keywee keeps running normally.");
             else
-                Balloon("ShareKM could not restart", (error ?? "The new copy did not start.") + " This copy keeps running.", ToolTipIcon.Warning);
+                Balloon("Keywee could not restart", (error ?? "The new copy did not start.") + " This copy keeps running.", ToolTipIcon.Warning);
         }
         finally
         {
@@ -436,6 +452,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         if (passphrase != _passphrase) return; // superseded by a newer Apply
         _deriving = false;
         _link.SetKey(key);
+        _phones.SetKey(key);
         UpdateUi();
     }
 
@@ -468,6 +485,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         {
             _deriving = false;
             _link.SetKey(null);
+            _phones.SetKey(null);
             UpdateUi();
             return null;
         }
@@ -481,11 +499,11 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         switch (issue)
         {
             case LinkIssue.Mismatch:
-                Balloon("Passphrase mismatch", "Passphrase does not match (or the other PC is not ShareKM).", ToolTipIcon.Warning); break;
+                Balloon("Passphrase mismatch", "Passphrase does not match (or the other PC is not Keywee).", ToolTipIcon.Warning); break;
             case LinkIssue.OldPeer:
-                Balloon("Update needed", "The other PC runs an older ShareKM. Update both PCs.", ToolTipIcon.Warning); break;
+                Balloon("Update needed", "The other PC runs an older Keywee. Update both PCs.", ToolTipIcon.Warning); break;
             case LinkIssue.NewerPeer:
-                Balloon("Update needed", "The other PC runs a newer ShareKM. Update this PC.", ToolTipIcon.Warning); break;
+                Balloon("Update needed", "The other PC runs a newer Keywee. Update this PC.", ToolTipIcon.Warning); break;
         }
     }
 
@@ -597,13 +615,13 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             Balloon("Control returned", "The other computer's keyboard and mouse control it again.");
         }
         else if (_link.Connected) StartForwarding();
-        else Balloon("ShareKM", "Not connected to the other computer", ToolTipIcon.Warning);
+        else Balloon("Keywee", "Not connected to the other computer", ToolTipIcon.Warning);
     }
 
     void StartForwarding()
     {
-        // Windows calls the newest low-level hook first. Apps started after ShareKM (PowerToys, Logi Options...)
-        // would otherwise see Win+ shortcuts first and act on them here; re-hooking puts ShareKM back in front.
+        // Windows calls the newest low-level hook first. Apps started after Keywee (PowerToys, Logi Options...)
+        // would otherwise see Win+ shortcuts first and act on them here; re-hooking puts Keywee back in front.
         InstallHooks();
         Native.GetCursorPos(out _lock);
         _forwarding = true;
@@ -685,7 +703,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             _hotkeyAt = now;
             InstallHooks();
             StopForwarding(false);
-            Balloon("ShareKM", "The keyboard hook was lost and has been reinstalled. Controlling this computer.", ToolTipIcon.Warning);
+            Balloon("Keywee", "The keyboard hook was lost and has been reinstalled. Controlling this computer.", ToolTipIcon.Warning);
             return;
         }
         if (!_forwarding) return;
@@ -801,32 +819,56 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
 
     // ---- clipboard ----
 
+    // Something was copied on this PC: send it to the other PC and to the phones.
     async void OnLocalClipboard()
     {
-        for (int i = 0; i < 5; i++)
-        {
-            try
-            {
-                if (!Clipboard.ContainsText()) return;
-                var text = Clipboard.GetText();
-                if (text.Length == 0 || text.Length >= MaxClip || text == _lastText) return;
-                _lastText = text;
-                _link.SendClipboard(text);
-                return;
-            }
-            catch (ExternalException) { await Task.Delay(100); }
-        }
+        var item = await ClipItem.Read();
+        if (item != null) Share(item, source: null);
     }
 
-    async void OnRemoteClipboard(string text)
+    // From the other PC or a phone: put it on this PC's clipboard and pass it on to everyone else (so a phone linked
+    // to one PC still reaches the other). Entries already seen are dropped, which also stops echoes.
+    async void OnRemoteClipboard(ClipItem item, object source)
     {
-        if (text.Length == 0 || text == _lastText) return;
-        _lastText = text;
-        for (int i = 0; i < 10; i++)
+        if (!Share(item, source)) return;
+        if (await item.Write() is { } stored) Remember(stored.Hash);
+    }
+
+    bool Share(ClipItem item, object? source)
+    {
+        if (_recentClips.Contains(item.Hash)) return false;
+        Remember(item.Hash);
+        if (source != _link)
         {
-            try { Clipboard.SetText(text); return; }
-            catch (ExternalException) { await Task.Delay(100); } // no Thread.Sleep: it would stall the hooks
+            if (item.Text != null) _link.SendClipboard(item.Text);
+            else if (item.ForPeer(Link.PeerSendLimit - 64) is { } png) _link.SendImage(png);
         }
+        var except = source as PhoneHub.Phone;
+        if (item.Text != null) _phones.SendClipboard(item.Text, except);
+        else if (item.Png != null) _phones.SendImage(item.Png, except);
+        return true;
+    }
+
+    void Remember(string hash)
+    {
+        if (_recentClips.Contains(hash)) return;
+        _recentClips.AddFirst(hash);
+        while (_recentClips.Count > 8) _recentClips.RemoveLast();
+    }
+
+    // ---- phones ----
+
+    int _phoneCount;
+
+    public IReadOnlyList<PhoneHub.Phone> Phones => _phones.Phones;
+    public int PhonePort => _cfg.Port + PhoneHub.PortOffset;
+
+    void OnPhonesChanged()
+    {
+        var list = _phones.Phones;
+        if (list.Count > _phoneCount) Balloon("Phone connected", $"{list[^1].Name} can now use this PC's mouse, keyboard and clipboard.");
+        _phoneCount = list.Count;
+        UpdateUi();
     }
 
     // ---- tray ----
@@ -847,7 +889,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _ when _link.Paused => "Disconnected",
         SecurityState.Applying => "Applying the passphrase",
         SecurityState.Mismatch => "Passphrase mismatch",
-        SecurityState.OldPeer or SecurityState.NewerPeer => "Update ShareKM on both PCs",
+        SecurityState.OldPeer or SecurityState.NewerPeer => "Update Keywee on both PCs",
         _ when !_link.Connected => "Not connected",
         _ when _forwarding => $"Controlling {PeerLabel}, encrypted",
         _ when _remoteControlling => $"Controlled by {PeerLabel}, encrypted",
@@ -866,7 +908,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             : _remoteControlling ? Color.DodgerBlue
             : Color.FromArgb(0x2E, 0xA8, 0x4A);
         _icon.Icon = DotIcon(color);
-        var tip = (Elevation.IsElevated ? "ShareKM (administrator): " : "ShareKM: ") + status;
+        var tip = (Elevation.IsElevated ? "Keywee (administrator): " : "Keywee: ") + status;
         _autostart.Checked = _autostartOn;
         _icon.Text = tip.Length > 63 ? tip[..63] : tip;
         _settings?.RefreshState();
@@ -907,11 +949,11 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
 
     public static Icon AppIcon()
     {
-        using var s = typeof(TrayApp).Assembly.GetManifestResourceStream("ShareKM.ico");
+        using var s = typeof(TrayApp).Assembly.GetManifestResourceStream("Keywee.ico");
         return s != null ? new Icon(s) : SystemIcons.Application;
     }
 
-    // Every notification is a ShareKM toast (same look as Settings); a click opens Settings.
+    // Every notification is a Keywee toast (same look as Settings); a click opens Settings.
     void Balloon(string title, string text, ToolTipIcon kind = ToolTipIcon.Info) =>
         Toast.Show(title, text, new ToastOptions
         {
@@ -923,7 +965,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     {
         if (msg == _lastError) return;
         _lastError = msg;
-        Balloon("ShareKM", msg, ToolTipIcon.Error);
+        Balloon("Keywee", msg, ToolTipIcon.Error);
     }
 
     public void Quit()

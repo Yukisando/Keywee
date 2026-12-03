@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace ShareKM;
+namespace Keywee;
 
 static class Native
 {
@@ -17,7 +17,7 @@ static class Native
     const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
     const uint MOUSEEVENTF_MOVE = 0x1, LEFTDOWN = 0x2, LEFTUP = 0x4, RIGHTDOWN = 0x8, RIGHTUP = 0x10,
         MIDDLEDOWN = 0x20, MIDDLEUP = 0x40, XDOWN = 0x80, XUP = 0x100, WHEEL = 0x800, HWHEEL = 0x1000;
-    const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2;
+    const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2, KEYEVENTF_UNICODE = 0x4;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int x, y; }
@@ -124,4 +124,35 @@ static class Native
                 },
             },
         });
+
+    [DllImport("user32.dll")]
+    static extern uint MapVirtualKey(uint code, uint mapType);
+
+    // A key by virtual-key code alone (from the phone): the scan code and extended flag are looked up here.
+    public static void InjectVk(ushort vk, bool up)
+    {
+        bool extended = vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D
+            or 0xA3 or 0xA5 or 0x6F or 0x90;
+        InjectKey(vk, (ushort)MapVirtualKey(vk, 0), extended, up);
+    }
+
+    // Typed text (from the phone's keyboard), as Unicode key events so any character works whatever the layout.
+    // A line break is sent as Enter.
+    public static void InjectText(string text)
+    {
+        var inputs = new List<INPUT>(text.Length * 2);
+        foreach (var ch in text)
+        {
+            if (ch == (char)13) continue;
+            if (ch == (char)10)
+            {
+                foreach (var up in new[] { false, true })
+                    inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x0D, wScan = (ushort)MapVirtualKey(0x0D, 0), dwFlags = up ? KEYEVENTF_KEYUP : 0 } } });
+                continue;
+            }
+            foreach (var up in new[] { false, true })
+                inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | (up ? KEYEVENTF_KEYUP : 0) } } });
+        }
+        if (inputs.Count > 0) SendInput((uint)inputs.Count, [.. inputs], Marshal.SizeOf<INPUT>());
+    }
 }

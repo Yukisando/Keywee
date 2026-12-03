@@ -1,6 +1,6 @@
 using Microsoft.Win32;
 
-namespace ShareKM;
+namespace Keywee;
 
 sealed record Palette(bool Dark, Color Window, Color Card, Color CardBorder, Color Text, Color TextSecondary,
     Color TextDisabled, Color Control, Color ControlHover, Color ControlPressed, Color ControlBorder, Color ControlStrong,

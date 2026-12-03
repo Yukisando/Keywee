@@ -1,60 +1,41 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 
-namespace ShareKM;
+namespace Keywee;
 
-// The app glyph: rounded square, white mouse pointer, and (from 32 px up) a left/right arrow.
-// Used for the tray icon (tinted per state) and by the icon generator for Assets\ShareKM.ico.
+// The app glyph: the kiwi holding a K key (Assets\keywee.png). Render(size) is the plain logo (cards, toasts);
+// Render(size, color) adds a status dot in the bottom-left corner for the tray icon.
 static class Glyph
 {
     public static readonly Color Blue = Color.FromArgb(0x23, 0x9B, 0xD8);
 
-    static readonly PointF[] Pointer = [new(0, 0), new(0, 0.80f), new(0.20f, 0.62f), new(0.33f, 0.92f),
-        new(0.46f, 0.86f), new(0.33f, 0.57f), new(0.58f, 0.57f)];
+    static readonly Lazy<Bitmap?> Logo = new(() =>
+    {
+        using var s = typeof(Glyph).Assembly.GetManifestResourceStream("keywee.png");
+        return s == null ? null : new Bitmap(s);
+    });
 
-    public static Bitmap Render(int size, Color color)
+    public static Bitmap Render(int size) => Draw(size, null);
+
+    public static Bitmap Render(int size, Color color) => Draw(size, color == Blue ? null : color);
+
+    static Bitmap Draw(int size, Color? dot)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        float pad = size <= 24 ? 0 : size * 0.04f, u = size - 2 * pad;
-        var rect = new RectangleF(pad, pad, u, u);
-        using (var bg = Rounded(rect, u * 0.22f))
-        using (var fill = new LinearGradientBrush(rect, Shade(color, 1.12f), Shade(color, 0.78f), 90f))
-            g.FillPath(fill, bg);
-
-        bool small = size < 32;
-        float scale = u * (small ? 0.78f : 0.58f);
-        float x = pad + u * (small ? 0.30f : 0.37f), y = pad + u * (small ? 0.12f : 0.10f);
-        using var white = new SolidBrush(Color.White);
-        g.FillPolygon(white, [.. Pointer.Select(p => new PointF(x + p.X * scale, y + p.Y * scale))]);
-
-        if (!small)
+        if (Logo.Value is { } logo) g.DrawImage(logo, new Rectangle(0, 0, size, size));
+        if (dot is { } c)
         {
-            float x0 = pad + u * 0.18f, x1 = pad + u * 0.82f, yc = pad + u * 0.80f, h = u * 0.12f, t = u * 0.045f;
-            PointF[] arrow = [
-                new(x0, yc), new(x0 + h, yc - h), new(x0 + h, yc - t), new(x1 - h, yc - t), new(x1 - h, yc - h),
-                new(x1, yc), new(x1 - h, yc + h), new(x1 - h, yc + t), new(x0 + h, yc + t), new(x0 + h, yc + h),
-            ];
-            g.FillPolygon(white, arrow);
+            float d = size * (size <= 24 ? 0.50f : 0.42f), ring = Math.Max(1.5f, size * 0.07f);
+            var r = new RectangleF(0, size - d, d, d);
+            using (var white = new SolidBrush(Color.White)) g.FillEllipse(white, r);
+            r.Inflate(-ring, -ring);
+            using var fill = new SolidBrush(c);
+            g.FillEllipse(fill, r);
         }
         return bmp;
-    }
-
-    static Color Shade(Color c, float f) =>
-        Color.FromArgb(c.A, Math.Min(255, (int)(c.R * f)), Math.Min(255, (int)(c.G * f)), Math.Min(255, (int)(c.B * f)));
-
-    static GraphicsPath Rounded(RectangleF r, float radius)
-    {
-        var p = new GraphicsPath();
-        float d = radius * 2;
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
     }
 }

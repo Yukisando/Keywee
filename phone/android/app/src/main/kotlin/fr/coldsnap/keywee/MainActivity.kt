@@ -1,0 +1,109 @@
+package fr.coldsnap.keywee
+
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+
+/**
+ * The Flutter UI's door to the Kotlin side (Hub). While this window has focus Android lets us read the clipboard,
+ * so anything copied on the phone is sent to the PCs as soon as Keywee is open (and while it stays open).
+ */
+class MainActivity : FlutterActivity() {
+    private var events: EventChannel.EventSink? = null
+    private val listener: () -> Unit = { push() }
+    private var focused = false
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { if (focused) Hub.shareClipboardNow(this) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Hub.init(this)
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        KeyweeService.start(this)
+        Updater.listen { runOnUiThread { push() } }
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
+    }
+
+    override fun onDestroy() {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipListener)
+        Hub.removeListener(listener)
+        super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        KeyweeService.start(this)
+        Hub.pokeAll()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        focused = hasFocus
+        if (hasFocus) window.decorView.postDelayed({ if (focused) Hub.shareClipboardNow(this) }, 300)
+    }
+
+    private fun state(): String = JSONObject(Hub.stateJson())
+        .put("update", JSONObject().put("state", Updater.state).put("detail", Updater.detail)
+            .put("latest", Updater.latest ?: JSONObject.NULL).put("version", Updater.installedName(this)))
+        .toString()
+
+    private fun push() = runOnUiThread { events?.success(state()) }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        EventChannel(messenger, "keywee/state").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, sink: EventChannel.EventSink?) {
+                events = sink
+                Hub.addListener(listener)
+                push()
+            }
+            override fun onCancel(arguments: Any?) { Hub.removeListener(listener); events = null }
+        })
+        MethodChannel(messenger, "keywee").setMethodCallHandler { call, result ->
+            fun <T> arg(name: String): T = call.argument<T>(name)!!
+            when (call.method) {
+                "move" -> { Hub.move(arg("dx"), arg("dy")); result.success(null) }
+                "button" -> { Hub.button(arg("id"), arg("down")); result.success(null) }
+                "wheel" -> { Hub.wheel(arg("delta"), arg("horizontal")); result.success(null) }
+                "key" -> { Hub.key(arg("vk"), arg("up")); result.success(null) }
+                "text" -> { Hub.text(arg("text")); result.success(null) }
+                "sendClipboard" -> result.success(Hub.shareClipboardNow(this, force = true))
+                "select" -> { Hub.select(arg("id")); result.success(null) }
+                "remove" -> { Hub.remove(arg("id")); result.success(null) }
+                "pairQr" -> {
+                    val req = PairRequest.parse(arg("payload"))
+                    if (req == null) result.success("That is not a Keywee code. On the PC: Settings > Phones > Pair a phone.")
+                    else Hub.pair(req) { err -> KeyweeService.start(this); result.success(err) }
+                }
+                "pairManual" -> {
+                    // "192.168.1.20" or "192.168.1.20:24802"
+                    val typed: String = arg<String>("host").trim()
+                    val colon = typed.lastIndexOf(':')
+                    val typedPort = if (colon > 0 && typed.count { it == ':' } == 1) typed.substring(colon + 1).toIntOrNull() else null
+                    val host = if (typedPort != null) typed.substring(0, colon) else typed
+                    val req = PairRequest(arg<String>("name").ifBlank { host }, listOf(host).filter { it.isNotBlank() },
+                        typedPort ?: call.argument<Int>("port") ?: (Protocol.DEFAULT_PC_PORT + Protocol.PHONE_PORT_OFFSET), arg("passphrase"))
+                    Hub.pair(req) { err -> KeyweeService.start(this); result.success(err) }
+                }
+                "settings" -> {
+                    call.argument<Double>("speed")?.let { Hub.store.pointerSpeed = it }
+                    call.argument<Boolean>("natural")?.let { Hub.store.naturalScroll = it }
+                    call.argument<Boolean>("boot")?.let { Hub.store.startOnBoot = it }
+                    Hub.changed()
+                    result.success(null)
+                }
+                "update" -> { Updater.run(this, install = arg("install")); result.success(null) }
+                else -> result.notImplemented()
+            }
+        }
+    }
+}

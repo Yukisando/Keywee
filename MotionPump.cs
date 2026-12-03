@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace ShareKM;
+namespace Keywee;
 
 // Coalesces pointer motion while forwarding. The mouse hook calls Add(); a sender thread sends the summed delta
 // every 1/RateHz s when it is nonzero. Flush() is called before every button, wheel and key event and when
@@ -41,7 +41,7 @@ sealed class MotionPump(Action<int, int> send)
         if (_run != null) return;
         var run = new object();
         _run = run;
-        _thread = new Thread(() => Loop(run)) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "ShareKM motion" };
+        _thread = new Thread(() => Loop(run)) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "Keywee motion" };
         _thread.Start();
     }
 

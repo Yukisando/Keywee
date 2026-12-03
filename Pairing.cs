@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace ShareKM;
+namespace Keywee;
 
 // The shared passphrase: generating, normalising, storing (DPAPI) and turning it into the 32-byte master key.
 static class Pairing

@@ -1,0 +1,96 @@
+name: Release
+
+# Push a tag vX.Y.Z (same as <Version> in Keywee.csproj and pubspec.yaml) and this builds both apps and publishes
+# one GitHub release with:
+#   Keywee.exe   the Windows app (its in-app updater downloads this)
+#   ShareKM.exe  the same file, for PCs still on ShareKM 1.x, whose updater looks for that name
+#   keywee.apk   the Android app (its in-app updater downloads this; versionCode = X*10000 + Y*100 + Z)
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Check the version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(grep -oP '<Version>\K[^<]+' Keywee.csproj)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::Keywee.csproj says $v, tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: Publish
+        run: dotnet publish Keywee.csproj -c Release -r win-x64 -o publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: publish/Keywee.exe
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: phone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build release APK
+        env:
+          KEYWEE_KEYSTORE_B64: ${{ secrets.KEYWEE_KEYSTORE_B64 }}
+          KEYWEE_KEYSTORE_PASSWORD: ${{ secrets.KEYWEE_KEYSTORE_PASSWORD }}
+        run: |
+          v=$(grep -oP '^version: \K[0-9.]+' pubspec.yaml)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::pubspec.yaml says $v, tag is $GITHUB_REF_NAME"; exit 1
+          fi
+          IFS=. read -r a b c <<< "$v"
+          code=$((a * 10000 + b * 100 + c))
+          if [ -z "$KEYWEE_KEYSTORE_B64" ]; then
+            echo "::error::Release key secret missing: refusing to publish a debug-signed APK (it could never update)"; exit 1
+          fi
+          echo "$KEYWEE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keywee.jks"
+          export KEYWEE_KEYSTORE_FILE="$RUNNER_TEMP/keywee.jks"
+          flutter build apk --release --build-name "$v" --build-number "$code" --target-platform android-arm64,android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk ../keywee.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: keywee.apk
+
+  release:
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp Keywee.exe ShareKM.exe
+          # Notes = the tag's message (git tag -a vX.Y.Z -m "..."), else the last commit's.
+          notes=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+          [ -n "$notes" ] || notes=$(git log -1 --pretty=%B)
+          printf '%s\n\n**Windows:** download Keywee.exe (PCs on ShareKM update themselves).\n**Android:** download keywee.apk on the phone, or tap Settings > Check in the app.\n' "$notes" > notes.md
+          gh release create "$GITHUB_REF_NAME" Keywee.exe ShareKM.exe keywee.apk \
+            --title "Keywee ${GITHUB_REF_NAME#v}" --notes-file notes.md --latest

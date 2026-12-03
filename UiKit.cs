@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
 
-namespace ShareKM;
+namespace Keywee;
 
 // Small owner-drawn controls in the Windows 11 style. Sizes are 96-dpi logical values; AutoScaleMode.Dpi scales
 // sizes, margins and paddings, and painting scales radii and strokes with S().

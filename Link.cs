@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 
-namespace ShareKM;
+namespace Keywee;
 
 enum LinkIssue { None, NoPassphrase, Mismatch, OldPeer, NewerPeer }
 
@@ -30,10 +30,11 @@ sealed class NativeInput : IInputSink
 // Plaintext inside a frame: byte type + payload (input events, clipboard text, control messages).
 sealed class Link
 {
-    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MControl = 6;
+    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MControl = 6, MImage = 10;
     const byte CStopped = 0, CStarted = 1, CRelease = 2;
     public const byte MHelloV1 = 7, MHello = 8, MAuth = 9, Version = 2;
-    public const int MaxFrame = 4 * 1024 * 1024, MaxHandshakeFrame = 128, HelloSize = 1 + 4 + 1 + 32 + 16;
+    // MaxFrame: what we accept. ShareKM 1.x drops the link on a frame over 4 MiB, so we never send one (PeerSendLimit).
+    public const int MaxFrame = 32 * 1024 * 1024, PeerSendLimit = 4 * 1024 * 1024, MaxHandshakeFrame = 128, HelloSize = 1 + 4 + 1 + 32 + 16;
     public static readonly byte[] Magic = "SKM2"u8.ToArray();
     static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(5);
 
@@ -48,7 +49,7 @@ sealed class Link
         public void Dispose() { Client.Dispose(); Tx.Dispose(); Rx.Dispose(); }
     }
 
-    sealed class HandshakeFailed(LinkIssue issue, string? message = null) : Exception(message)
+    internal sealed class HandshakeFailed(LinkIssue issue, string? message = null) : Exception(message)
     {
         public LinkIssue Issue => issue;
     }
@@ -69,6 +70,8 @@ sealed class Link
 
     public event Action<bool>? ConnectionChanged;
     public event Action<string>? ClipboardReceived;
+    // A PNG (Keywee 2.0+ peers; ShareKM 1.x ignores the message type).
+    public event Action<byte[]>? ImageReceived;
     public event Action<string>? Error;
     public event Action<LinkIssue>? IssueChanged;
     // The other side started (true) or stopped (false) forwarding its keyboard/mouse to us.
@@ -154,6 +157,14 @@ sealed class Link
     public void SendKey(ushort vk, ushort scan, bool extended, bool up) =>
         Send(MKey, w => { w.Write(vk); w.Write(scan); w.Write(extended); w.Write(up); });
     public void SendClipboard(string text) => Send(MClip, w => w.Write(text));
+
+    // False when the PNG is too big for the other PC (see PeerSendLimit).
+    public bool SendImage(byte[] png)
+    {
+        if (png.Length > PeerSendLimit - 64) return false;
+        Send(MImage, w => w.Write(png));
+        return true;
+    }
     public void SendForwarding(bool on) => Send(MControl, w => w.Write(on ? CStarted : CStopped));
     public void SendRelease() => Send(MControl, w => w.Write(CRelease));
 
@@ -291,7 +302,7 @@ sealed class Link
                 break;
             case HandshakeFailed h: SetIssue(h.Issue); break;
             // The dialer authenticates first, so a listener that hangs up or times out means a wrong passphrase
-            // (or not ShareKM). On the listening side a dropped or silent peer says nothing about us.
+            // (or not Keywee). On the listening side a dropped or silent peer says nothing about us.
             case EndOfStreamException or IOException or OperationCanceledException or SocketException when dialer:
                 SetIssue(LinkIssue.Mismatch); break;
         }
@@ -310,25 +321,32 @@ sealed class Link
 
     // Handshake, both sides send HELLO {type 8, "SKM2", version 2, 32-byte nonce, 16-byte instance id} at once.
     // keys = HKDF-SHA256(master, salt = dialer nonce || listener nonce): dialer->listener, listener->dialer, auth.
-    // The dialer then sends AUTH = HMAC-SHA256(auth, "ShareKM v2 dialer" || transcript); the listener verifies it
-    // and only then answers with its own AUTH ("ShareKM v2 listener"), so a stranger who connects learns nothing
+    // The dialer then sends AUTH = HMAC-SHA256(auth, "Keywee v2 dialer" || transcript); the listener verifies it
+    // and only then answers with its own AUTH ("Keywee v2 listener"), so a stranger who connects learns nothing
     // that could be tested offline. transcript = dialer HELLO || listener HELLO. Everything within 5 s.
     async Task<Session> Handshake(TcpClient c, bool dialer)
     {
         var master = _master ?? throw new HandshakeFailed(LinkIssue.NoPassphrase);
+        var (tx, rx) = await Authenticate(c, dialer, master, _id);
+        return new Session(c, dialer, tx, rx, master);
+    }
+
+    // The handshake above, shared with PhoneHub (phones dial PCs with the same passphrase). Returns (send key, receive key).
+    internal static async Task<(byte[] Tx, byte[] Rx)> Authenticate(TcpClient c, bool dialer, byte[] master, byte[] id)
+    {
         using var cts = new CancellationTokenSource(HandshakeTimeout);
         var ct = cts.Token;
         c.NoDelay = true;
         var s = c.GetStream();
         var nonce = RandomNumberGenerator.GetBytes(32);
-        var mine = Hello(nonce, _id);
+        var mine = Hello(nonce, id);
         await WriteFrame(s, mine, ct);
         var theirs = await ReadFrame(s, ct);
         if (theirs.Length > 0 && theirs[0] == MHelloV1) throw new HandshakeFailed(LinkIssue.OldPeer);
         if (theirs.Length != HelloSize || theirs[0] != MHello || !theirs.AsSpan(1, 4).SequenceEqual(Magic))
             throw new HandshakeFailed(LinkIssue.Mismatch);
         if (theirs[5] != Version) throw new HandshakeFailed(theirs[5] < Version ? LinkIssue.OldPeer : LinkIssue.NewerPeer);
-        if (theirs.AsSpan(38, 16).SequenceEqual(_id)) throw new HandshakeFailed(LinkIssue.None, "self");
+        if (theirs.AsSpan(38, 16).SequenceEqual(id)) throw new HandshakeFailed(LinkIssue.None, "self");
 
         byte[] helloD = dialer ? mine : theirs, helloL = dialer ? theirs : mine;
         var (dl, ld, auth) = LinkCrypto.SessionKeys(master, [.. helloD.AsSpan(6, 32), .. helloL.AsSpan(6, 32)]);
@@ -345,7 +363,7 @@ sealed class Link
             if (!IsAuth(await ReadFrame(s, ct), tagD)) throw new HandshakeFailed(LinkIssue.Mismatch);
             await WriteFrame(s, [MAuth, .. tagL], ct);
         }
-        return new Session(c, dialer, dialer ? dl : ld, dialer ? ld : dl, master);
+        return dialer ? (dl, ld) : (ld, dl);
     }
 
     static bool IsAuth(byte[] frame, byte[] expected) =>
@@ -467,6 +485,7 @@ sealed class Link
             case MWheel: Input.Wheel(r.ReadInt32(), r.ReadBoolean()); break;
             case MKey: Input.Key(r.ReadUInt16(), r.ReadUInt16(), r.ReadBoolean(), r.ReadBoolean()); break;
             case MClip: ClipboardReceived?.Invoke(r.ReadString()); break;
+            case MImage: ImageReceived?.Invoke(r.ReadBytes(body.Length - 1)); break;
             case MControl:
                 var s = r.ReadByte();
                 if (s == CRelease) ReleaseRequested?.Invoke();

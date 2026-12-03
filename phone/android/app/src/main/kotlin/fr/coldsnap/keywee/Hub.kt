@@ -1,0 +1,186 @@
+package fr.coldsnap.keywee
+
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+/**
+ * Everything the app does, shared by the service, the activities and the Flutter UI: the paired PCs and their
+ * links, which PC the touchpad drives, and the clipboard sync (dedup by hash so entries never bounce around).
+ */
+object Hub {
+    private lateinit var app: Context
+    lateinit var store: PcStore; private set
+    private lateinit var discovery: Discovery
+    private val links = ConcurrentHashMap<String, PcLink>()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val recent = ArrayDeque<String>()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile var lastClipNote: String? = null; private set
+    @Volatile private var running = false
+
+    fun init(c: Context) {
+        if (::app.isInitialized) return
+        app = c.applicationContext
+        store = PcStore(app)
+        discovery = Discovery(app) { changed() }
+    }
+
+    val hasPcs: Boolean get() = store.load().isNotEmpty()
+
+    fun addListener(l: () -> Unit) = listeners.add(l)
+    fun removeListener(l: () -> Unit) = listeners.remove(l)
+
+    private var pending = false
+    /** Coalesces bursts of changes into one UI update. */
+    fun changed() {
+        synchronized(this) { if (pending) return; pending = true }
+        main.postDelayed({ synchronized(this) { pending = false }; listeners.forEach { it() } }, 50)
+    }
+
+    private val deviceName: String
+        get() = Settings.Global.getString(app.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    /** Called by the service: links to every paired PC, discovery on. */
+    @Synchronized fun start() {
+        if (running) return
+        running = true
+        discovery.start()
+        store.load().forEach { open(it) }
+        changed()
+    }
+
+    @Synchronized fun stop() {
+        running = false
+        links.values.forEach { it.stop() }
+        links.clear()
+        discovery.stop()
+        changed()
+    }
+
+    private fun open(pc: Pc) {
+        links.remove(pc.id)?.stop()
+        links[pc.id] = PcLink(pc, store.deviceId, deviceName, { discovery.addressesOf(pc.name) }, { changed() }, ::onMessage)
+    }
+
+    fun pokeAll() = links.values.forEach { it.poke() }
+
+    /** Pairs from a QR payload or the manual form. Derives the key off the main thread; [done] gets an error or null. */
+    fun pair(req: PairRequest, done: (String?) -> Unit) {
+        val pass = Protocol.normalize(req.passphrase)
+        if (pass.length < 8) { done("The passphrase has at least 8 characters."); return }
+        if (req.hosts.isEmpty() && discovery.addressesOf(req.name).isEmpty()) { done("Enter the PC's address (shown in Keywee's Settings on the PC)."); return }
+        thread(isDaemon = true) {
+            val key = Protocol.deriveMaster(pass)
+            val pc = store.add(req.name, req.hosts, req.port, key)
+            if (store.target == null) store.target = pc.id
+            if (running) open(pc)
+            main.post { done(null); changed() }
+        }
+    }
+
+    fun remove(id: String) {
+        links.remove(id)?.stop()
+        store.remove(id)
+        if (store.target == id) store.target = store.load().firstOrNull()?.id
+        changed()
+    }
+
+    fun select(id: String) { store.target = id; changed() }
+
+    private fun target(): PcLink? {
+        val t = store.target
+        return (if (t != null) links[t] else null)?.takeIf { it.state == PcLink.State.Connected }
+            ?: links.values.firstOrNull { it.state == PcLink.State.Connected }
+    }
+
+    // ---- input, to the selected PC ----
+
+    fun move(dx: Int, dy: Int) { if (dx != 0 || dy != 0) target()?.send(Protocol.Msg(Protocol.M_MOVE).i32(dx).i32(dy).bytes()) }
+    fun button(id: Int, down: Boolean) = target()?.send(Protocol.Msg(Protocol.M_BUTTON).u8(id).bool(down).bytes())
+    fun wheel(delta: Int, horizontal: Boolean) { if (delta != 0) target()?.send(Protocol.Msg(Protocol.M_WHEEL).i32(delta).bool(horizontal).bytes()) }
+    fun key(vk: Int, up: Boolean) = target()?.send(Protocol.Msg(Protocol.M_KEY).u16(vk).bool(up).bytes())
+    fun text(s: String) { if (s.isNotEmpty()) target()?.send(Protocol.Msg(Protocol.M_TEXT).str(s).bytes()) }
+
+    // ---- clipboard ----
+
+    @Synchronized private fun remember(hash: String): Boolean {
+        if (recent.contains(hash)) return false
+        recent.addFirst(hash)
+        while (recent.size > 8) recent.removeLast()
+        return true
+    }
+
+    private fun clipMsg(item: ClipItem) =
+        if (item.text != null) Protocol.Msg(Protocol.M_CLIP).str(item.text).bytes()
+        else Protocol.Msg(Protocol.M_IMAGE).raw(item.image!!).bytes()
+
+    /** Something copied on the phone: to every connected PC. False if it was already shared (or came from a PC). */
+    fun share(item: ClipItem, except: PcLink? = null): Boolean {
+        if (!remember(item.hash)) return false
+        val msg = clipMsg(item)
+        val sent = links.values.filter { it !== except && it.state == PcLink.State.Connected }
+        sent.forEach { it.send(msg) }
+        if (except == null) {
+            lastClipNote = (if (item.text != null) "Text" else "Picture") + if (sent.isEmpty()) " not sent: no PC connected" else " sent to " + sent.joinToString { it.pcName }
+            changed()
+        }
+        return true
+    }
+
+    /** Reads the phone's clipboard (needs a focused window of ours) and shares it. Returns a short message. */
+    fun shareClipboardNow(c: Context, force: Boolean = false): String {
+        val item = ClipboardBridge.read(c) ?: return "Nothing to send: the clipboard is empty"
+        if (force) synchronized(this) { recent.remove(item.hash) }
+        if (connectedCount() == 0) return "No PC connected"
+        return if (share(item)) lastClipNote ?: "Sent" else "Already on your PCs"
+    }
+
+    private fun onMessage(from: PcLink, plain: ByteArray) {
+        val item = when (plain[0].toInt()) {
+            Protocol.M_CLIP -> ClipItem.text(Protocol.readStr(plain, 1))
+            Protocol.M_IMAGE -> ClipItem.image(plain.copyOfRange(1, plain.size))
+            else -> return
+        }
+        if (!share(item, except = from)) return // already seen: also stops echoes
+        main.post {
+            try { ClipboardBridge.write(app, item) } catch (_: Exception) {}
+            lastClipNote = (if (item.text != null) "Text" else "Picture") + " copied from ${from.pcName}"
+            changed()
+        }
+    }
+
+    fun connectedCount() = links.values.count { it.state == PcLink.State.Connected }
+
+    // ---- state for the UI and the notification ----
+
+    fun stateJson(): String {
+        val pcs = store.load()
+        val target = target()?.pc?.id ?: store.target
+        val arr = JSONArray()
+        pcs.forEach { pc ->
+            val l = links[pc.id]
+            arr.put(JSONObject().put("id", pc.id).put("name", l?.pcName ?: pc.name)
+                .put("state", l?.state?.name ?: "Off").put("problem", l?.problem ?: JSONObject.NULL)
+                .put("selected", pc.id == target))
+        }
+        val unpaired = JSONArray()
+        discovery.pcs.filter { s -> pcs.none { it.name.equals(s.name, true) } }.forEach {
+            unpaired.put(JSONObject().put("name", it.name).put("address", it.address).put("port", it.pcPort + Protocol.PHONE_PORT_OFFSET))
+        }
+        return JSONObject().put("pcs", arr).put("found", unpaired).put("clip", lastClipNote ?: JSONObject.NULL)
+            .put("speed", store.pointerSpeed).put("natural", store.naturalScroll).put("boot", store.startOnBoot).toString()
+    }
+
+    fun summary(): String {
+        val connected = links.values.filter { it.state == PcLink.State.Connected }.map { it.pcName }
+        return if (connected.isEmpty()) "Looking for your PCs" else "Connected to " + connected.joinToString()
+    }
+}

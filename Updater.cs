@@ -3,16 +3,16 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace ShareKM;
+namespace Keywee;
 
-// Updates from the latest GitHub release: download ShareKM.exe next to the running one as ShareKM.exe.new, check its
+// Updates from the latest GitHub release: download Keywee.exe next to the running one as Keywee.exe.new, check its
 // SHA-256 against the digest GitHub publishes, start it and quit. The new copy (same elevation: we start it) waits for
-// this one to exit, copies itself over ShareKM.exe and starts that (FinishUpdate).
+// this one to exit, copies itself over Keywee.exe and starts that (FinishUpdate).
 // Never rename the running exe: a single-file .NET app loads parts of itself from its own file the first time they are
 // needed, so after a rename those loads fail with FileNotFoundException (seen in Cropodile 1.5.0, same code here).
 static class Updater
 {
-    public const string Repo = "Yukisando/ShareKM", AssetName = "ShareKM.exe";
+    public const string Repo = "Yukisando/Keywee", AssetName = "Keywee.exe";
     public sealed record Release(Version Version, string Tag, string Url, string? Sha256, long Size);
 
     public static Version Current { get; } = Parse(Application.ProductVersion) ?? new Version(0, 0);
@@ -22,7 +22,7 @@ static class Updater
     static HttpClient MakeClient()
     {
         var h = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("ShareKM", Current.ToString()));
+        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Keywee", Current.ToString()));
         return h;
     }
 
@@ -40,7 +40,7 @@ static class Updater
         return Version.TryParse(s, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : null;
     }
 
-    // The latest release, or null if it has no ShareKM.exe. Throws on network errors.
+    // The latest release, or null if it has no Keywee.exe. Throws on network errors.
     public static async Task<Release?> Latest(CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
@@ -94,12 +94,12 @@ static class Updater
                     return "The download was damaged (checksum mismatch). Try again.";
                 }
             }
-            return null; // ShareKM.exe.new is ready; StartNew hands over to it
+            return null; // Keywee.exe.new is ready; StartNew hands over to it
         }
         catch (UnauthorizedAccessException)
         {
             try { File.Delete(NewPath); } catch { }
-            return $"ShareKM cannot write to {Path.GetDirectoryName(ExePath)}. Move ShareKM.exe to a folder you own, or turn on Run as administrator.";
+            return $"Keywee cannot write to {Path.GetDirectoryName(ExePath)}. Move Keywee.exe to a folder you own, or turn on Run as administrator.";
         }
         catch (Exception e)
         {
@@ -110,10 +110,10 @@ static class Updater
 
     public const string FinishFlag = "--finish-update";
 
-    // Starts the downloaded ShareKM.exe.new (at this copy's elevation), which finishes the update once we have quit.
+    // Starts the downloaded Keywee.exe.new (at this copy's elevation), which finishes the update once we have quit.
     public static string? StartNew()
     {
-        Elevation.SetMarker(); // the final ShareKM.exe takes it: "this start is a restart"
+        Elevation.SetMarker(); // the final Keywee.exe takes it: "this start is a restart"
         try
         {
             Process.Start(new ProcessStartInfo(NewPath) { ArgumentList = { FinishFlag, ExePath }, UseShellExecute = false })?.Dispose();
@@ -127,7 +127,7 @@ static class Updater
         }
     }
 
-    // Runs in ShareKM.exe.new: wait for the old ShareKM to exit, copy this exe over it, start it. If the copy keeps
+    // Runs in Keywee.exe.new: wait for the old Keywee to exit, copy this exe over it, start it. If the copy keeps
     // failing, the old version starts again (it offers the update again later).
     public static void FinishUpdate(string target)
     {
@@ -141,7 +141,7 @@ static class Updater
         try { Process.Start(new ProcessStartInfo(target, Elevation.RelaunchFlag) { UseShellExecute = false })?.Dispose(); } catch { }
     }
 
-    // Leftovers: ShareKM.exe.new (the helper that finished the update) and .old (from versions before 1.5.0).
+    // Leftovers: Keywee.exe.new (the helper that finished the update) and .old (from versions before 1.5.0).
     public static void CleanUp()
     {
         try { File.Delete(OldPath); } catch { }

@@ -1,4 +1,4 @@
-namespace ShareKM;
+namespace Keywee;
 
 // What the settings window needs from the app (TrayApp implements it).
 interface ISettingsHost
@@ -40,6 +40,8 @@ interface ISettingsHost
     UpdateInfo Updates { get; }
     Task CheckForUpdates(bool quiet = false);
     Task InstallUpdate();
+    IReadOnlyList<PhoneHub.Phone> Phones { get; }
+    int PhonePort { get; }
 }
 
 sealed class SettingsForm : Form
@@ -50,8 +52,8 @@ sealed class SettingsForm : Form
 
     readonly ISettingsHost _app;
     readonly Pill _status = new(), _hotkey = new() { KeyCap = true }, _secStatus = new();
-    readonly Label _connHint, _rateValue, _secHint, _updateHint;
-    readonly ModernButton _pause, _connect, _record, _copy, _show, _apply, _updateButton;
+    readonly Label _connHint, _rateValue, _secHint, _updateHint, _phoneList;
+    readonly ModernButton _pairPhone, _pause, _connect, _record, _copy, _show, _apply, _updateButton;
     readonly InputBox _pass = new();
     readonly Card _security = new();
     readonly ToggleSwitch _admin = new() { AccessibleName = "Run as administrator" }, _startup = new() { AccessibleName = "Start with Windows" },
@@ -59,7 +61,7 @@ sealed class SettingsForm : Form
     readonly Pill _adminStatus = new(), _updateBadge = new();
     readonly Label _startupHint;
     readonly ModernButton _elevate;
-    readonly PeerList _peers = new() { EmptyText = "Looking for other computers running ShareKM..." };
+    readonly PeerList _peers = new() { EmptyText = "Looking for other computers running Keywee..." };
     readonly InputBox _address = new();
     readonly ModernSlider _rate = new() { Minimum = MotionPump.MinHz, Maximum = MotionPump.MaxHz, Step = 10, AccessibleName = "Mouse update rate" };
     readonly Panel _scroller = new() { Dock = DockStyle.Fill, AutoScroll = true };
@@ -76,7 +78,7 @@ sealed class SettingsForm : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96f / Theme.RenderScale, 96f / Theme.RenderScale);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "ShareKM";
+        Text = "Keywee";
         Icon = TrayApp.AppIcon();
         Font = Theme.Body;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -93,8 +95,8 @@ sealed class SettingsForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var headerText = Column();
-        headerText.Controls.Add(Lbl("ShareKM", Theme.Title, false, 0, new Padding(0, 0, 0, 2)));
-        headerText.Controls.Add(Lbl("Share one keyboard and mouse between your PCs.", Theme.Body, true, 0, new Padding(0, 0, 0, 0)));
+        headerText.Controls.Add(Lbl("Keywee", Theme.Title, false, 0, new Padding(0, 0, 0, 2)));
+        headerText.Controls.Add(Lbl("Share one keyboard, mouse and clipboard between your PCs and phone.", Theme.Body, true, 0, new Padding(0, 0, 0, 0)));
         var credit = new CreditBadge { Url = "https://coldsnap.fr", Font = Theme.Caption, Anchor = AnchorStyles.Top | AnchorStyles.Right, Margin = new Padding(16, 6, 0, 0) };
         header.Controls.Add(headerText, 0, 0);
         header.Controls.Add(credit, 1, 0);
@@ -142,6 +144,16 @@ sealed class SettingsForm : Form
         others.Controls.Add(_connect, 1, 1);
         Section(left, "Other computers", others,
             info: "Pick a computer above or type its address. Connecting from either PC is enough, and it is remembered.");
+
+        // Phones: the Keywee Android app. Pairing = scanning a QR code with this PC's address and the passphrase.
+        var phones = new Card();
+        _phoneList = Lbl("", Theme.Body, false, Inner - 150, Padding.Empty);
+        _phoneList.Anchor = AnchorStyles.Left;
+        _pairPhone = MakeButton("Pair a p&hone", false, (_, _) => PairPhone());
+        phones.Controls.Add(_phoneList, 0, 0);
+        phones.Controls.Add(_pairPhone, 1, 0);
+        Section(left, "Phones", phones,
+            info: "The Keywee app turns an Android phone into a touchpad and keyboard for this PC, and shares the clipboard (text and pictures) both ways.");
 
         // ---- right column: pairing and preferences ----
         var right = Column();
@@ -234,7 +246,7 @@ sealed class SettingsForm : Form
         _admin.CheckedChanged += async (_, _) => await AdminToggled();
         admin.Controls.Add(adminTitle, 0, 0);
         admin.Controls.Add(_admin, 1, 0);
-        Span(admin, Lbl("Lets ShareKM control administrator windows (admin terminals, Task Manager). Windows asks once. " +
+        Span(admin, Lbl("Lets Keywee control administrator windows (admin terminals, Task Manager). Windows asks once. " +
             "Turn it on on both PCs. The UAC prompt, lock screen and Ctrl+Alt+Del stay out of reach.",
             Theme.Caption, true, Inner, new Padding(0, 8, 0, 8)), 1);
         _adminStatus.Font = Theme.Caption;
@@ -526,7 +538,7 @@ sealed class SettingsForm : Form
             return;
         }
         _admin.Enabled = false;
-        await _app.SetRunAsAdmin(on); // may restart ShareKM; this window then closes with the old copy
+        await _app.SetRunAsAdmin(on); // may restart Keywee; this window then closes with the old copy
         if (IsDisposed) return;
         _admin.Enabled = true;
         RefreshState();
@@ -551,9 +563,21 @@ sealed class SettingsForm : Form
         RefreshState();
     }
 
+    void PairPhone()
+    {
+        if (_app.Passphrase.Length == 0) return;
+        using var f = new PhonePairForm(_app.ComputerName, _app.LocalIps, _app.PhonePort, _app.Passphrase);
+        f.ShowDialog(this);
+    }
+
     public void RefreshState()
     {
         if (IsDisposed) return;
+        var phoneList = _app.Phones;
+        _phoneList.Text = _app.Passphrase.Length == 0 ? "Set a passphrase first (Security)."
+            : phoneList.Count == 0 ? "No phone connected"
+            : string.Join(Environment.NewLine, phoneList.Select(ph => $"{ph.Name} ({ph.Address})"));
+        _pairPhone.Enabled = _app.Passphrase.Length > 0;
         var key = TrayApp.KeyName(_app.Hotkey);
         if (!_recording) _hotkey.Text = key;
         var sec = _app.Security;
@@ -579,9 +603,9 @@ sealed class SettingsForm : Form
             SecurityState.NotPaired => ("Not paired", Color.Gray, "Set the same passphrase on both PCs, then press Apply."),
             SecurityState.Applying => ("Applying...", Color.Gray, "Preparing the key."),
             SecurityState.Encrypted => ("Encrypted (AES-256-GCM)", green, "Only PCs with this passphrase can connect."),
-            SecurityState.Mismatch => ("Passphrase mismatch", Color.DarkOrange, "Passphrase does not match (or the other PC is not ShareKM)."),
-            SecurityState.OldPeer => ("Update needed", Color.DarkOrange, "The other PC runs an older ShareKM. Update both PCs."),
-            SecurityState.NewerPeer => ("Update needed", Color.DarkOrange, "The other PC runs a newer ShareKM. Update this PC."),
+            SecurityState.Mismatch => ("Passphrase mismatch", Color.DarkOrange, "Passphrase does not match (or the other PC is not Keywee)."),
+            SecurityState.OldPeer => ("Update needed", Color.DarkOrange, "The other PC runs an older Keywee. Update both PCs."),
+            SecurityState.NewerPeer => ("Update needed", Color.DarkOrange, "The other PC runs a newer Keywee. Update this PC."),
             _ => ("Ready", Color.Gray, "Waiting for the other computer. It needs the same passphrase."),
         };
         bool dirty = Pairing.Normalize(_pass.Box.Text) != _app.Passphrase;
@@ -596,7 +620,7 @@ sealed class SettingsForm : Form
         _connHint.Text = sec == SecurityState.NotPaired ? "Set a passphrase under Security to connect."
             : problem != null && sec != SecurityState.Applying ? secHint
             : _app.Paused ? "Disconnected. Press Connect to allow connections again."
-            : !_app.Connected ? "Waiting for the other computer. Pick it below, or start ShareKM on it."
+            : !_app.Connected ? "Waiting for the other computer. Pick it below, or start Keywee on it."
             : _app.Forwarding ? $"Your keyboard and mouse control {_app.PeerLabel}. Press {key} to come back."
             : _app.RemoteControlling ? $"{_app.PeerLabel} is controlling this PC. Press {key} here to give control back."
             : $"Linked with {_app.PeerLabel}, encrypted. Press {key} to control it.";
@@ -608,7 +632,7 @@ sealed class SettingsForm : Form
             if (_admin.Enabled) _admin.SetSilently(_app.RunAsAdmin);
             _admin.Enabled = !_app.Relaunching;
         }
-        (_adminStatus.Text, _adminStatus.Dot) = _app.Relaunching ? ("Restarting ShareKM...", Color.Gray)
+        (_adminStatus.Text, _adminStatus.Dot) = _app.Relaunching ? ("Restarting Keywee...", Color.Gray)
             : _app.IsElevated ? ("Running as administrator", Color.DodgerBlue)
             : pending ? ("Not running as administrator yet", Color.DarkOrange)
             : ("Not running as administrator", Color.Gray);
@@ -616,7 +640,7 @@ sealed class SettingsForm : Form
         _startup.SetSilently(_app.StartWithWindows);
         _flash.SetSilently(_app.FlashOnActive);
         _chime.SetSilently(_app.ChimeOnActive);
-        _startupHint.Text = !_app.StartWithWindows ? "ShareKM is not started when you sign in."
+        _startupHint.Text = !_app.StartWithWindows ? "Keywee is not started when you sign in."
             : _app.RunAsAdmin && _app.IsElevated ? "Starts as administrator when you sign in (scheduled task, no prompt)."
             : pending ? "Starts when you sign in, without administrator rights until you restart it as administrator."
             : "Starts when you sign in.";
@@ -627,10 +651,10 @@ sealed class SettingsForm : Form
         _updateButton.Primary = up.Available != null;
         _updateButton.Enabled = !up.Installing && !up.Checking && !_app.Relaunching;
         _updateButton.Invalidate();
-        _updateHint.Text = up.Error ?? (up.Installing ? "Downloading from GitHub. ShareKM restarts by itself."
-            : up.Available is { } a ? $"Version {a.Version} is out. ShareKM downloads it and restarts. Update both PCs."
+        _updateHint.Text = up.Error ?? (up.Installing ? "Downloading from GitHub. Keywee restarts by itself."
+            : up.Available is { } a ? $"Version {a.Version} is out. Keywee downloads it and restarts. Update both PCs."
             : up.UpToDate ? "You have the latest version."
-            : "Updates come from the ShareKM releases on GitHub.");
+            : "Updates come from the Keywee releases on GitHub.");
         RefreshBadge();
 
         var current = _app.Connected ? _app.PeerEndpoint : null;

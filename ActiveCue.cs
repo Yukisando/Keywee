@@ -3,7 +3,7 @@ using System.Drawing.Imaging;
 using System.Media;
 using System.Runtime.InteropServices;
 
-namespace ShareKM;
+namespace Keywee;
 
 // Shows which PC the keyboard and mouse just landed on: a soft glow that pulses twice around every screen of this PC,
 // and/or three tiny low notes. Both are click-through and never take focus, so typing carries on undisturbed.

@@ -5,10 +5,10 @@ using System.Text;
 using System.Xml.Linq;
 using Microsoft.Win32;
 
-namespace ShareKM;
+namespace Keywee;
 
-// Running ShareKM as administrator (opt-in). Windows keeps a normal process from seeing or sending input to
-// elevated windows (UIPI), so ShareKM can restart itself elevated, and back.
+// Running Keywee as administrator (opt-in). Windows keeps a normal process from seeing or sending input to
+// elevated windows (UIPI), so Keywee can restart itself elevated, and back.
 static class Elevation
 {
     public const string RelaunchFlag = "--relaunch";
@@ -86,7 +86,7 @@ static class Elevation
         catch (Exception e) { ClearMarker(); return (StartResult.Failed, e.Message); }
     }
 
-    // Waits (without blocking the UI) until another ShareKM process shows up.
+    // Waits (without blocking the UI) until another Keywee process shows up.
     public static async Task<bool> WaitForOtherInstance(int ms)
     {
         var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath!);
@@ -105,9 +105,9 @@ static class Elevation
 
 static class SingleInstance
 {
-    public const string Name = @"Local\ShareKM.SingleInstance";
+    public const string Name = @"Local\ShareKM.SingleInstance"; // kept from ShareKM: an update from 1.5.x waits on this name
 
-    // Returns the owned mutex, or null if another ShareKM keeps it for longer than waitMs. A copy running at a
+    // Returns the owned mutex, or null if another Keywee keeps it for longer than waitMs. A copy running at a
     // different elevation level can make the mutex inaccessible (UnauthorizedAccessException): that also means
     // "another copy is running", so keep polling until it goes away.
     public static Mutex? Acquire(int waitMs, string name = Name)
@@ -141,11 +141,11 @@ enum StartupMechanism { None, RunEntry, Task }
 // start an elevated program without a UAC prompt at every sign-in. Creating or deleting the task needs elevation.
 static class Autostart
 {
-    public const string TaskName = "ShareKM";
+    public const string TaskName = "Keywee", LegacyName = "ShareKM";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static readonly XNamespace Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
-    // The task is only used when ShareKM really runs as administrator; otherwise (also while administrator mode is
+    // The task is only used when Keywee really runs as administrator; otherwise (also while administrator mode is
     // pending) the Run entry. An elevated start converts one into the other (see TrayApp).
     public static StartupMechanism Plan(bool enabled, bool runAsAdminActive) =>
         !enabled ? StartupMechanism.None : runAsAdminActive ? StartupMechanism.Task : StartupMechanism.RunEntry;
@@ -162,7 +162,23 @@ static class Autostart
 
     public static bool TaskExists() => Schtasks(["/Query", "/TN", TaskName]).code == 0;
 
-    public static bool IsEnabled() => RunEntryExists() || TaskExists();
+    public static bool IsEnabled() => RunEntryExists() || TaskExists() || LegacyTaskExists();
+
+    // Before 2.0 the app was ShareKM: move its Run entry to the new name. Its task is replaced when an elevated copy
+    // re-applies "Start with Windows" (TrayApp.InitAutostart), which also deletes the old one.
+    public static void MigrateLegacy()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (key.GetValue(LegacyName) is not string) return;
+            key.DeleteValue(LegacyName, false);
+            key.SetValue(TaskName, $"\"{Environment.ProcessPath}\"");
+        }
+        catch { }
+    }
+
+    public static bool LegacyTaskExists() => Schtasks(["/Query", "/TN", LegacyName]).code == 0;
 
     // Returns an error message, or null when done.
     public static string? Apply(StartupMechanism m, bool elevated)
@@ -171,10 +187,11 @@ static class Autostart
         {
             if (m == StartupMechanism.Task)
             {
-                if (!elevated) return "Starting as administrator with Windows needs ShareKM to run as administrator first.";
+                if (!elevated) return "Starting as administrator with Windows needs Keywee to run as administrator first.";
                 var err = CreateTask();
                 if (err != null) return err;
                 SetRunEntry(false);
+                if (LegacyTaskExists()) Schtasks(["/Delete", "/TN", LegacyName, "/F"]);
                 return null;
             }
             SetRunEntry(m == StartupMechanism.RunEntry);
@@ -183,7 +200,7 @@ static class Autostart
                 var (code, output) = Schtasks(["/Delete", "/TN", TaskName, "/F"]);
                 if (code != 0)
                     return elevated ? $"Could not remove the startup task: {output}"
-                        : "The administrator startup task can only be removed while ShareKM runs as administrator.";
+                        : "The administrator startup task can only be removed while Keywee runs as administrator.";
             }
             return null;
         }
@@ -199,7 +216,7 @@ static class Autostart
 
     static string? CreateTask()
     {
-        var file = Path.Combine(Path.GetTempPath(), $"ShareKM-task-{Guid.NewGuid():N}.xml");
+        var file = Path.Combine(Path.GetTempPath(), $"Keywee-task-{Guid.NewGuid():N}.xml");
         try
         {
             var sid = WindowsIdentity.GetCurrent().User!.Value;
@@ -216,7 +233,7 @@ static class Autostart
         new XElement(Ns + "Task", new XAttribute("version", "1.2"),
             new XElement(Ns + "RegistrationInfo",
                 new XElement(Ns + "Author", "ColdSnap"),
-                new XElement(Ns + "Description", "Starts ShareKM as administrator when you sign in."),
+                new XElement(Ns + "Description", "Starts Keywee as administrator when you sign in."),
                 new XElement(Ns + "URI", @"\" + TaskName)),
             new XElement(Ns + "Triggers",
                 new XElement(Ns + "LogonTrigger",

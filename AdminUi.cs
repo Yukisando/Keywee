@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Media;
 
-namespace ShareKM;
+namespace Keywee;
 
 // Win11 toggle switch with an "On"/"Off" label on its left.
 sealed class ToggleSwitch : Control
@@ -82,10 +82,10 @@ sealed class ToggleSwitch : Control
 // (light/dark, accent), with the standard Windows warning icon and sound. Cancel is the default button.
 sealed class AdminWarningDialog : Form
 {
-    public const string Heading = "Run ShareKM as administrator?";
+    public const string Heading = "Run Keywee as administrator?";
     public const string Body =
-        "ShareKM will be able to control administrator windows (admin terminals, Task Manager, installers).\n\n" +
-        "Only PCs that know your passphrase can connect, but while ShareKM runs as administrator, anyone with " +
+        "Keywee will be able to control administrator windows (admin terminals, Task Manager, installers).\n\n" +
+        "Only PCs that know your passphrase can connect, but while Keywee runs as administrator, anyone with " +
         "your passphrase, or any malware on a paired PC, could type into admin windows on this PC.\n\n" +
         "Use it only on a network you trust, and turn it off when you do not need it. Turn it on for both PCs for it to work.";
 
@@ -94,7 +94,7 @@ sealed class AdminWarningDialog : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96f / Theme.RenderScale, 96f / Theme.RenderScale);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "ShareKM";
+        Text = "Keywee";
         Icon = TrayApp.AppIcon();
         Font = Theme.Body;
         FormBorderStyle = FormBorderStyle.FixedDialog;
