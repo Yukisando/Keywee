@@ -46,6 +46,7 @@ class _HomeState extends State<Home> {
     _sub = Core.states.listen((s) {
       setState(() => _state = s);
       _states.add(s);
+      if (s.openSettings && !_settingsOpen) _settings();
     });
     _kbFocus.addListener(() => setState(() {}));
   }
@@ -64,7 +65,14 @@ class _HomeState extends State<Home> {
     }
   }
 
-  void _settings() => showModalBottomSheet(
+  bool _settingsOpen = false;
+  Future<void> _settings() async {
+    _settingsOpen = true;
+    await _settingsSheet();
+    _settingsOpen = false;
+  }
+
+  Future<void> _settingsSheet() => showModalBottomSheet(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,

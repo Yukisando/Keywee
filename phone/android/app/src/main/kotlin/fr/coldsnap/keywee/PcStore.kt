@@ -76,6 +76,11 @@ class PcStore(context: Context) {
         get() = prefs.getFloat("keyVibration", 0.35f).toDouble()
         set(v) = prefs.edit().putFloat("keyVibration", v.toFloat()).apply()
 
+    /** Milliseconds a key is held before its symbol pops up on the Keywee keyboard. */
+    var holdDelay: Double
+        get() = prefs.getFloat("holdDelay", 180f).toDouble()
+        set(v) = prefs.edit().putFloat("holdDelay", v.toFloat()).apply()
+
     var naturalScroll: Boolean
         get() = prefs.getBoolean("natural", true)
         set(v) = prefs.edit().putBoolean("natural", v).apply()

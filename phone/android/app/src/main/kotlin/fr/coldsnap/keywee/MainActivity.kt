@@ -3,6 +3,7 @@ package fr.coldsnap.keywee
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -27,9 +28,17 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        openSettings = intent?.getBooleanExtra("settings", false) == true
         KeyweeService.start(this)
         Updater.listen { runOnUiThread { push() } }
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
+    }
+
+    // the keyboard's cogwheel opens Keywee straight on its Settings
+    private var openSettings = false
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("settings", false)) { openSettings = true; push() }
     }
 
     override fun onDestroy() {
@@ -67,6 +76,7 @@ class MainActivity : FlutterActivity() {
             .put("latest", Updater.latest ?: JSONObject.NULL).put("version", Updater.installedName(this)))
         .put("keyboard", keyboardState())
         .put("shortcuts", org.json.JSONArray(Shortcuts.list(this)))
+        .put("openSettings", openSettings.also { openSettings = false })
         .toString()
 
     /** off = not turned on in Android settings, on = turned on but another keyboard is in use, active = in use. */
@@ -121,7 +131,17 @@ class MainActivity : FlutterActivity() {
                     call.argument<Boolean>("natural")?.let { Hub.store.naturalScroll = it }
                     call.argument<Boolean>("boot")?.let { Hub.store.startOnBoot = it }
                     call.argument<Double>("keyVibration")?.let { Hub.store.keyVibration = it }
+                    call.argument<Double>("holdDelay")?.let { Hub.store.holdDelay = it }
                     Hub.changed()
+                    result.success(null)
+                }
+                "buzz" -> {
+                    val vib = getSystemService(android.os.Vibrator::class.java)
+                    try { keyBuzz(vib, arg<Double>("level").toFloat())?.let { vib.vibrate(it) } } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "open" -> {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(arg<String>("url")))) } catch (_: Exception) {}
                     result.success(null)
                 }
                 "hideNotification" -> {

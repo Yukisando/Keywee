@@ -213,7 +213,7 @@ object Hub {
         }
         return JSONObject().put("pcs", arr).put("found", unpaired).put("clip", lastClipNote ?: JSONObject.NULL)
             .put("speed", store.pointerSpeed).put("natural", store.naturalScroll).put("boot", store.startOnBoot)
-            .put("keyVibration", store.keyVibration).toString()
+            .put("keyVibration", store.keyVibration).put("holdDelay", store.holdDelay).toString()
     }
 
     fun summary(): String {

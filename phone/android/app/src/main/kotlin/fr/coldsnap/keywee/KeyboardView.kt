@@ -121,15 +121,12 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     // ---- haptics: a short buzz, its strength set in Keywee's Settings (Key vibration) ----
     private val vibrator: Vibrator? = context.getSystemService(Vibrator::class.java)
     private var tick: VibrationEffect? = null
+    /** How long a key is held before its symbol pops up (Settings > Hold for symbols). */
+    private var holdMs = 180L
     private fun loadHaptic() {
-        val level = context.getSharedPreferences("keywee", Context.MODE_PRIVATE).getFloat("keyVibration", 0.35f)
-        val v = vibrator
-        tick = when {
-            v == null || !v.hasVibrator() || level <= 0.01f -> null
-            v.hasAmplitudeControl() -> VibrationEffect.createOneShot(14, (level * 255).toInt().coerceIn(1, 255))
-            Build.VERSION.SDK_INT >= 29 -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
-            else -> VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE)
-        }
+        val prefs = context.getSharedPreferences("keywee", Context.MODE_PRIVATE)
+        tick = keyBuzz(vibrator, prefs.getFloat("keyVibration", 0.35f))
+        holdMs = prefs.getFloat("holdDelay", 180f).toLong().coerceIn(80L, 800L)
     }
     init { loadHaptic() }
     private fun haptic() { try { tick?.let { vibrator?.vibrate(it) } } catch (_: Exception) {} }
@@ -216,6 +213,15 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     }
 
     private fun keyW() = (width - 2 * side) / 10f
+
+    /** [s] made to fit [room] px with the text paint: first a smaller size (down to 11dp), then cut with "…". */
+    private fun fit(s: String, room: Float, shrink: Boolean = true): String {
+        if (shrink) while (text.textSize > 11 * dp && text.measureText(s) > room) text.textSize -= 0.5f * dp
+        if (text.measureText(s) <= room) return s
+        var t = s
+        while (t.length > 1 && text.measureText("$t…") > room) t = t.dropLast(1)
+        return "$t…"
+    }
 
     // ---- drawing ----
 
@@ -397,8 +403,10 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 fill.color = if (chipDown?.alt == a) pressedBg else if (i == 0) faded(yellow, 0x55) else keyBg
                 canvas.drawRoundRect(r, h / 2, h / 2, fill)
                 text.color = ink
-                val shown = if (text.measureText(a) > w - 12 * dp) a.take(10) + "…" else a
+                val size = text.textSize
+                val shown = fit(a, w - 14 * dp)
                 canvas.drawText(shown, r.centerX(), r.centerY() - (text.descent() + text.ascent()) / 2, text)
+                text.textSize = size
                 chips += Chip(null, a, r)
                 x += w + 6 * dp
             }
@@ -412,9 +420,10 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 text.textAlign = Paint.Align.CENTER
             }
             for (e in recent) {
-                val label = if (e.item.sensitive) "••••••" else e.item.text?.replace(Regex("\\s+"), " ")?.trim()
+                val raw = if (e.item.sensitive) "••••••" else e.item.text?.replace(Regex("\\s+"), " ")?.trim()
                     ?.let { if (it.length > 16) it.take(15) + "…" else it }
-                val w = if (label != null) min(text.measureText(label) + 24 * dp, 170 * dp) else h * 1.4f
+                val w = if (raw != null) min(text.measureText(raw) + 24 * dp, 170 * dp) else h * 1.4f
+                val label = raw?.let { fit(it, w - 20 * dp, shrink = false) }
                 if (x + w > right) break
                 val r = RectF(x, top, x + w, top + h)
                 fill.color = if (chipDown?.entry === e) pressedBg else keyBg
@@ -560,7 +569,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         if (key.pops.isNotEmpty() || key.t == T.SPACE) {
             val r = Runnable { longPress(p) }
             p.long = r
-            handler.postDelayed(r, if (key.t == T.SPACE) 330 else 360)
+            handler.postDelayed(r, if (key.t == T.SPACE) 330 else holdMs)
         }
         invalidate()
     }
@@ -630,7 +639,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         if (n != null && n !== k && n.t == T.CHAR) {
             p.long?.let { handler.removeCallbacks(it) }
             p.key = n
-            if (n.pops.isNotEmpty()) { val r = Runnable { longPress(p) }; p.long = r; handler.postDelayed(r, 360) }
+            if (n.pops.isNotEmpty()) { val r = Runnable { longPress(p) }; p.long = r; handler.postDelayed(r, holdMs) }
             invalidate()
         }
     }
@@ -696,4 +705,12 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         popup = null
         shiftHeld = false
     }
+}
+
+/** The key buzz at [level] (0 = off, 1 = strongest): also played by Settings while you move the slider. */
+fun keyBuzz(v: Vibrator?, level: Float): VibrationEffect? = when {
+    v == null || !v.hasVibrator() || level <= 0.01f -> null
+    v.hasAmplitudeControl() -> VibrationEffect.createOneShot(14, (level * 255).toInt().coerceIn(1, 255))
+    Build.VERSION.SDK_INT >= 29 -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+    else -> VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE)
 }

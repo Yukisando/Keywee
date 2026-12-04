@@ -105,7 +105,20 @@ class SettingsSheet extends StatelessWidget {
             value: state.keyVibration.clamp(0, 1),
             divisions: 20,
             label: state.keyVibration < 0.01 ? 'Off' : '${(state.keyVibration * 100).round()}%',
-            onChanged: (v) => Core.settings(keyVibration: v),
+            onChanged: (v) {
+              Core.settings(keyVibration: v);
+              Core.buzz(v); // feel it while you slide
+            },
+          ),
+          Text('Hold for symbols', style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text('How long to hold a key before its number or symbol comes up', style: caption),
+          Slider(
+            value: state.holdDelay.clamp(80, 600),
+            min: 80,
+            max: 600,
+            divisions: 26,
+            label: '${state.holdDelay.round()} ms',
+            onChanged: (v) => Core.settings(holdDelay: v),
           ),
         ],
         if (state.keyboard != 'active') ...[
@@ -147,7 +160,24 @@ class SettingsSheet extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 16),
-        Center(child: Text('Keywee by ColdSnap', style: caption.copyWith(color: K.brown))),
+        // the ColdSnap credit every app carries: tap to open coldsnap.fr
+        Center(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => Core.open('https://coldsnap.fr'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text.rich(
+                TextSpan(style: caption.copyWith(color: K.brown), children: const [
+                  TextSpan(text: 'Made with '),
+                  TextSpan(text: '♥', style: TextStyle(color: Color(0xFFE5484D))),
+                  TextSpan(text: ' by Coldsnap'),
+                ]),
+                semanticsLabel: 'Made with love by Coldsnap, opens coldsnap.fr',
+              ),
+            ),
+          ),
+        ),
       ]),
     );
   }

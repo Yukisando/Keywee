@@ -71,6 +71,12 @@ class KeyweeKeyboard : InputMethodService() {
         val sp = ShortcutPanel(this,
             onPick = { s -> Shortcuts.used(this, s); type(s); hideShortcuts() },
             onAdd = { hideShortcuts(); startDraft() },
+            onSettings = {
+                hideShortcuts()
+                requestHideSelf(0)
+                startActivity(android.content.Intent(this, MainActivity::class.java).putExtra("settings", true)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            },
             onClose = { hideShortcuts() })
         view = kb
         panel = sp
