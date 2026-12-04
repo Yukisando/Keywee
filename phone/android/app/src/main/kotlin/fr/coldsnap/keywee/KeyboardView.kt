@@ -32,7 +32,7 @@ import kotlin.math.min
  */
 @SuppressLint("ViewConstructor")
 class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(context) {
-    private enum class T { CHAR, SHIFT, BACK, SYM1, SYM2, ABC, SPACE, ENTER }
+    private enum class T { CHAR, SHIFT, BACK, SYM1, SYM2, ABC, EMOJI, SPACE, ENTER }
 
     private class Key(val t: T, val text: String = "", val w: Float = 1f, val pops: List<String> = emptyList(), val gap: Float = 0f) {
         val rect = RectF()
@@ -58,7 +58,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             // the middle row sits half a key in, like Gboard
             listOf(Key(T.CHAR, "", 0.5f, gap = 1f)) + letters("asdfghjkl", "@#€-&_+()") + listOf(Key(T.CHAR, "", 0.5f, gap = 1f)),
             listOf(Key(T.SHIFT, "", 1.5f)) + letters("yxcvbnm", "*\"':;!?") + listOf(Key(T.BACK, "⌫", 1.5f)),
-            listOf(Key(T.SYM1, "?123", 1.5f), Key(T.CHAR, ",", 1f, listOf(";", ":", "'", "\"")), Key(T.SPACE, "Keywee", 5f),
+            listOf(Key(T.SYM1, "?123", 1.5f), Key(T.CHAR, ",", 1f, listOf(";", ":", "'", "\"")), Key(T.EMOJI, "", 1f), Key(T.SPACE, "Keywee", 4f),
                 Key(T.CHAR, ".", 1f, listOf("…", "!", "?", "@", "-")), Key(T.ENTER, "", 1.5f)),
         ),
         listOf(
@@ -214,6 +214,21 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
 
     private fun keyW() = (width - 2 * side) / 10f
 
+    // the emoji key: a round smiley in the key's ink, Cooldown-weight stroke
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private fun smiley(canvas: Canvas, box: RectF) {
+        val r = 10 * dp
+        val cx = box.centerX(); val cy = box.centerY()
+        iconPaint.color = ink
+        iconPaint.strokeWidth = 2.2f * dp
+        iconPaint.style = Paint.Style.STROKE
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        canvas.drawArc(RectF(cx - r * 0.55f, cy - r * 0.45f, cx + r * 0.55f, cy + r * 0.55f), 25f, 130f, false, iconPaint)
+        iconPaint.style = Paint.Style.FILL
+        canvas.drawCircle(cx - r * 0.36f, cy - r * 0.28f, 1.5f * dp, iconPaint)
+        canvas.drawCircle(cx + r * 0.36f, cy - r * 0.28f, 1.5f * dp, iconPaint)
+    }
+
     /** [s] made to fit [room] px with the text paint: first a smaller size (down to 11dp), then cut with "…". */
     private fun fit(s: String, room: Float, shrink: Boolean = true): String {
         if (shrink) while (text.textSize > 11 * dp && text.measureText(s) > room) text.textSize -= 0.5f * dp
@@ -264,7 +279,8 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             }
             // action words (Search, Send...) shrink to fit their key
             while (text.textSize > 9 * dp && text.measureText(label) > box.width() - 8 * dp) text.textSize -= dp
-            canvas.drawText(label, box.centerX(), box.centerY() - (text.descent() + text.ascent()) / 2, text)
+            if (k.t == T.EMOJI) smiley(canvas, box)
+            else canvas.drawText(label, box.centerX(), box.centerY() - (text.descent() + text.ascent()) / 2, text)
             // the symbol or digit a long-press gives, top right
             val hint = k.pops.firstOrNull()?.takeIf { page == 0 && k.t == T.CHAR && k.text[0].isLetter() }
             if (hint != null) {
@@ -679,6 +695,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             T.SYM1 -> { page = 1; if (shift != Shift.LOCK) shift = Shift.OFF }
             T.SYM2 -> page = 2
             T.ABC -> page = 0
+            T.EMOJI -> ime.showEmoji()
             T.ENTER -> ime.enter()
         }
         if (k?.t == T.BACK) { repeat?.let { handler.removeCallbacks(it) }; repeat = null }

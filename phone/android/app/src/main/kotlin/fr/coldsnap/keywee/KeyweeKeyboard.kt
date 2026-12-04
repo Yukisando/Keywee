@@ -28,6 +28,7 @@ import kotlin.concurrent.thread
 class KeyweeKeyboard : InputMethodService() {
     private var view: KeyboardView? = null
     private var panel: ShortcutPanel? = null
+    private var emoji: EmojiPanel? = null
     private var lastSpace = 0L
     private val main = Handler(Looper.getMainLooper())
     private lateinit var decoder: GlideDecoder
@@ -78,12 +79,17 @@ class KeyweeKeyboard : InputMethodService() {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             },
             onClose = { hideShortcuts() })
+        val ep = EmojiPanel(this, onPick = { e -> type(e) }, onBack = { backspace() }, onClose = { emoji?.close() })
         view = kb
         panel = sp
+        emoji = ep
         return FrameLayout(this).apply {
             addView(kb, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             // the panel covers the keys, leaving the copies row above visible
             addView(sp, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, kb.keysHeight.toInt()).apply {
+                topMargin = kb.keysTop.toInt()
+            })
+            addView(ep, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, kb.keysHeight.toInt()).apply {
                 topMargin = kb.keysTop.toInt()
             })
         }
@@ -95,6 +101,7 @@ class KeyweeKeyboard : InputMethodService() {
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         view?.start(if (numeric) 1 else 0, enterLabel(info))
         panel?.visibility = View.GONE
+        emoji?.visibility = View.GONE
         draft = null
         pendingSpace = false
         lastGlide = null
@@ -104,6 +111,7 @@ class KeyweeKeyboard : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         panel?.visibility = View.GONE
+        emoji?.visibility = View.GONE
         super.onFinishInputView(finishingInput)
     }
 
@@ -242,7 +250,8 @@ class KeyweeKeyboard : InputMethodService() {
         pendingSpace = true
     }
 
-    fun showShortcuts() { panel?.open() }
+    fun showShortcuts() { emoji?.close(); panel?.open() }
+    fun showEmoji() { panel?.close(); emoji?.open() }
     private fun hideShortcuts() { panel?.close() }
 
     // ---- writing a new shortcut right in the keyboard ----
