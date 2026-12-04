@@ -41,6 +41,8 @@ class Core {
       _m.invokeMethod<String>('pairManual', {'name': name, 'host': host, 'passphrase': passphrase, 'port': port});
   static void settings({double? speed, bool? natural, bool? boot}) =>
       _m.invokeMethod('settings', {'speed': speed, 'natural': natural, 'boot': boot});
+  static void shortcutAdd(String text) => _m.invokeMethod('shortcutAdd', {'text': text});
+  static void shortcutRemove(String text) => _m.invokeMethod('shortcutRemove', {'text': text});
   static void keyboard({required bool pick}) => _m.invokeMethod('keyboard', {'pick': pick});
   static void update({required bool install}) => _m.invokeMethod('update', {'install': install});
 }
@@ -91,10 +93,11 @@ class AppState {
   final bool natural, boot;
   final UpdateInfo update;
   final String keyboard; // off: not turned on in Android settings, on: turned on but another is in use, active
+  final List<String> shortcuts;
 
-  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard);
+  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard, this.shortcuts);
 
-  static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off');
+  static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off', const []);
 
   PcInfo? get selected => pcs.where((p) => p.selected).firstOrNull;
 
@@ -113,6 +116,7 @@ class AppState {
       UpdateInfo((u['state'] ?? 'idle') as String, (u['detail'] ?? '') as String, (u['version'] ?? '') as String,
           u['latest'] as String?),
       (j['keyboard'] ?? 'off') as String,
+      [for (final s in (j['shortcuts'] as List? ?? const [])) s as String],
     );
   }
 }

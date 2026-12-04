@@ -64,8 +64,26 @@ object Hub {
     private val deviceName: String
         get() = Settings.Global.getString(app.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
 
-    /** Called by the service: links to every paired PC, discovery on. */
-    @Synchronized fun start() {
+    // Who needs the links: the keyboard (when it is the one in use), else the background service, and the app
+    // while it is open. They stay up while anyone does.
+    private val owners = HashSet<String>()
+
+    @Synchronized fun acquire(owner: String) {
+        owners += owner
+        if (hasPcs) start()
+    }
+
+    @Synchronized fun release(owner: String) {
+        owners -= owner
+        if (owners.isEmpty()) stop()
+    }
+
+    /** True when the Keywee keyboard is the phone's keyboard in use. */
+    fun keyboardActive(c: Context): Boolean =
+        Settings.Secure.getString(c.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith(c.packageName + "/") == true
+
+    /** Links to every paired PC, discovery on. */
+    @Synchronized private fun start() {
         if (running) return
         running = true
         discovery.start()
@@ -73,7 +91,7 @@ object Hub {
         changed()
     }
 
-    @Synchronized fun stop() {
+    @Synchronized private fun stop() {
         running = false
         links.values.forEach { it.stop() }
         links.clear()
@@ -97,7 +115,7 @@ object Hub {
             val key = Protocol.deriveMaster(pass)
             val pc = store.add(req.name, req.hosts, req.port, key)
             if (store.target == null) store.target = pc.id
-            if (running) open(pc)
+            synchronized(this) { if (running) open(pc) else if (owners.isNotEmpty()) start() }
             main.post { done(null); changed() }
         }
     }

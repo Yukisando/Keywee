@@ -38,6 +38,16 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    override fun onStart() {
+        super.onStart()
+        Hub.acquire("app")
+    }
+
+    override fun onStop() {
+        Hub.release("app")
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         KeyweeService.start(this)
@@ -56,6 +66,7 @@ class MainActivity : FlutterActivity() {
         .put("update", JSONObject().put("state", Updater.state).put("detail", Updater.detail)
             .put("latest", Updater.latest ?: JSONObject.NULL).put("version", Updater.installedName(this)))
         .put("keyboard", keyboardState())
+        .put("shortcuts", org.json.JSONArray(Shortcuts.list(this)))
         .toString()
 
     /** off = not turned on in Android settings, on = turned on but another keyboard is in use, active = in use. */
@@ -119,6 +130,8 @@ class MainActivity : FlutterActivity() {
                         .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, KeyweeService.CHANNEL))
                     result.success(null)
                 }
+                "shortcutAdd" -> { Shortcuts.add(this, arg("text")); push(); result.success(null) }
+                "shortcutRemove" -> { Shortcuts.remove(this, arg("text")); push(); result.success(null) }
                 "keyboard" -> {
                     if (arg("pick")) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
                     else startActivity(android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))

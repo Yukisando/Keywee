@@ -18,6 +18,27 @@ class SettingsSheet extends StatelessWidget {
         _ => 'Updates come from the Keywee releases on GitHub',
       };
 
+  Future<void> _addShortcut(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('New shortcut'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'e.g. nathan@example.com'),
+          onSubmitted: (v) => Navigator.pop(c, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctrl.text), child: const Text('Add')),
+        ],
+      ),
+    );
+    if (text != null && text.trim().isNotEmpty) Core.shortcutAdd(text);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
@@ -45,13 +66,15 @@ class SettingsSheet extends StatelessWidget {
           value: state.boot,
           onChanged: (v) => Core.settings(boot: v),
         ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Hide the notification'),
-          subtitle: const Text('Turn off "Connection to your PCs": Keywee keeps working, the notification is gone'),
-          trailing: const Icon(Icons.open_in_new, size: 20),
-          onTap: Core.hideNotification,
-        ),
+        // With the Keywee keyboard in use there is no notification to hide.
+        if (state.keyboard != 'active')
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Hide the notification'),
+            subtitle: const Text('Turn off "Connection to your PCs": Keywee keeps working, the notification is gone'),
+            trailing: const Icon(Icons.open_in_new, size: 20),
+            onTap: Core.hideNotification,
+          ),
         const Divider(height: 32),
         const Text('Clipboard', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
@@ -85,6 +108,20 @@ class SettingsSheet extends StatelessWidget {
             ),
           ),
         ],
+        const Divider(height: 32),
+        Row(children: [
+          const Expanded(child: Text('Shortcuts', style: TextStyle(fontWeight: FontWeight.w600))),
+          IconButton.filledTonal(onPressed: () => _addShortcut(context), icon: const Icon(Icons.add), tooltip: 'Add a shortcut'),
+        ]),
+        Text('Hold the space bar on the Keywee keyboard to type one of these in a tap.', style: caption),
+        const SizedBox(height: 6),
+        for (final sc in state.shortcuts)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(sc, maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Remove', onPressed: () => Core.shortcutRemove(sc)),
+          ),
         const Divider(height: 32),
         Row(children: [
           Expanded(

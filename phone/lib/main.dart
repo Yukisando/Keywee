@@ -178,7 +178,7 @@ class _HomeState extends State<Home> {
               ],
               const SizedBox(height: 10),
               Row(children: [
-                _BarButton(
+                _flexIf(_state.keyboard == 'active', _BarButton(
                   icon: Icons.keyboard,
                   label: 'Type',
                   on: _kbFocus.hasFocus,
@@ -192,17 +192,20 @@ class _HomeState extends State<Home> {
                           }
                         }
                       : null,
-                ),
+                )),
                 const SizedBox(width: 8),
                 _BarButton(icon: Icons.keyboard_command_key, label: '', on: _keys, onTap: () => setState(() => _keys = !_keys)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _state.pcs.any((p) => p.connected) ? _sendClip : null,
-                    icon: const Icon(Icons.content_paste_go),
-                    label: const Text('Send clipboard'),
+                // With the Keywee keyboard in use, copies go by themselves: no button needed.
+                if (_state.keyboard != 'active') ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _state.pcs.any((p) => p.connected) ? _sendClip : null,
+                      icon: const Icon(Icons.content_paste_go),
+                      label: const Text('Send clipboard'),
+                    ),
                   ),
-                ),
+                ],
               ]),
               if (_state.clip != null)
                 Padding(
@@ -217,6 +220,9 @@ class _HomeState extends State<Home> {
     ));
   }
 }
+
+/// Lets the Type button take the free width when Send clipboard is hidden.
+Widget _flexIf(bool grow, Widget child) => grow ? Expanded(child: child) : child;
 
 class _BarButton extends StatelessWidget {
   final IconData icon;

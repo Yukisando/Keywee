@@ -2,14 +2,17 @@ package fr.coldsnap.keywee
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.PointF
 import android.inputmethodservice.InputMethodService
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
@@ -17,13 +20,21 @@ import androidx.core.view.inputmethod.InputContentInfoCompat
 import kotlin.concurrent.thread
 
 /**
- * The Keywee keyboard (Swiss French QWERTZ). Being the phone's selected keyboard is the one way Android 10+ lets an
- * app read the clipboard in the background, so every copy made on the phone goes to the PCs by itself. Its top row
- * shows the last copies (phone and PCs), one tap to paste. Nothing typed is stored or sent anywhere.
+ * The Keywee keyboard. Being the phone's selected keyboard is the one way Android 10+ lets an app read the clipboard
+ * in the background, so every copy made on the phone goes to the PCs by itself; and since Android keeps the selected
+ * keyboard running, it also holds the links to the PCs, so no notification is needed while it is in use.
+ * Nothing typed is stored or sent anywhere.
  */
 class KeyweeKeyboard : InputMethodService() {
     private var view: KeyboardView? = null
+    private var panel: ShortcutPanel? = null
     private var lastSpace = 0L
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var decoder: GlideDecoder
+
+    // after a glided word: the next word gets a space first; the strip offers the other guesses
+    private var pendingSpace = false
+    private var lastGlide: String? = null
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { sendCopy() }
     private val hubListener: () -> Unit = { view?.postInvalidate() }
@@ -31,8 +42,9 @@ class KeyweeKeyboard : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         Hub.init(this)
-        KeyweeService.start(this)
-        if (Hub.hasPcs) Hub.start() // the links live in this process too, should the service not be allowed to start
+        decoder = GlideDecoder(this)
+        Hub.acquire("keyboard")
+        KeyweeService.stop(this) // we keep the links up now: the notification can go
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
         Hub.addListener(hubListener)
     }
@@ -40,6 +52,9 @@ class KeyweeKeyboard : InputMethodService() {
     override fun onDestroy() {
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipListener)
         Hub.removeListener(hubListener)
+        Hub.release("keyboard")
+        // another keyboard was chosen: fall back to the background service (with its notification)
+        KeyweeService.start(this)
         super.onDestroy()
     }
 
@@ -48,14 +63,38 @@ class KeyweeKeyboard : InputMethodService() {
         try { Hub.shareClipboardNow(this) } catch (_: Exception) {}
     }
 
-    override fun onCreateInputView(): View = KeyboardView(this, this).also { view = it }
+    override fun onCreateInputView(): View {
+        val kb = KeyboardView(this, this)
+        val sp = ShortcutPanel(this,
+            onPick = { s -> Shortcuts.used(this, s); type(s); hideShortcuts() },
+            onAdd = { hideShortcuts(); AddShortcutActivity.open(this) },
+            onClose = { hideShortcuts() })
+        view = kb
+        panel = sp
+        return FrameLayout(this).apply {
+            addView(kb, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            // the panel covers the keys, leaving the copies row above visible
+            addView(sp, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, kb.keysHeight.toInt()).apply {
+                topMargin = kb.keysTop.toInt()
+            })
+        }
+    }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         view?.start(if (numeric) 1 else 0, enterLabel(info))
+        panel?.visibility = View.GONE
+        pendingSpace = false
+        lastGlide = null
         autoCap()
+        Hub.pokeAll() // the phone may have slept: reconnect now rather than at the next retry
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        panel?.visibility = View.GONE
+        super.onFinishInputView(finishingInput)
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
@@ -91,13 +130,20 @@ class KeyweeKeyboard : InputMethodService() {
     // ---- what the keys do ----
 
     fun type(s: String) {
-        currentInputConnection?.commitText(s, 1)
+        val ic = currentInputConnection ?: return
+        // a letter right after a glided word starts a new word; punctuation sticks to it
+        val text = if (pendingSpace && s.firstOrNull()?.isLetterOrDigit() == true) " $s" else s
+        ic.commitText(text, 1)
+        pendingSpace = false
+        lastGlide = null
         lastSpace = 0
     }
 
     /** Space; a quick second space after a word becomes ". " like other phone keyboards. */
     fun space() {
         val ic = currentInputConnection ?: return
+        pendingSpace = false
+        lastGlide = null
         val now = SystemClock.uptimeMillis()
         if (now - lastSpace < 450) {
             val before = ic.getTextBeforeCursor(2, 0)
@@ -114,27 +160,63 @@ class KeyweeKeyboard : InputMethodService() {
 
     fun backspace() {
         val ic = currentInputConnection ?: return
-        if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1)
-        else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) // a key event works in every field, emoji pairs included
+        val glided = lastGlide
+        pendingSpace = false
+        lastGlide = null
         lastSpace = 0
+        view?.showAlts(emptyList())
+        if (!ic.getSelectedText(0).isNullOrEmpty()) { ic.commitText("", 1); return }
+        // Backspace right after a glide removes the whole word, like Gboard
+        if (glided != null && ic.getTextBeforeCursor(glided.length, 0)?.toString() == glided) {
+            ic.deleteSurroundingText(glided.length, 0)
+            return
+        }
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) // a key event works in every field, emoji pairs included
     }
 
     fun moveCursor(dir: Int) = sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
 
     fun enter() {
+        pendingSpace = false
+        lastGlide = null
         val a = action(currentInputEditorInfo)
         if (a == EditorInfo.IME_ACTION_NONE || a == EditorInfo.IME_ACTION_UNSPECIFIED) sendKeyChar('\n')
         else currentInputConnection?.performEditorAction(a)
         lastSpace = 0
     }
 
-    /** Globe key: back to the keyboard used before (Samsung's, for voice typing...). */
-    fun nextKeyboard() {
-        val switched = Build.VERSION.SDK_INT >= 28 && switchToPreviousInputMethod()
-        if (!switched) pickKeyboard()
+    /** A finished glide: decode it off the main thread, type the best word, offer the others. */
+    fun glide(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, case: (String) -> String) = thread(isDaemon = true) {
+        val words = decoder.decode(trace, centers, keyW).map(case)
+        main.post {
+            if (words.isEmpty()) {
+                if (!decoder.ready) Toast.makeText(this, "Glide typing is still loading its words", Toast.LENGTH_SHORT).show()
+                return@post
+            }
+            val ic = currentInputConnection ?: return@post
+            val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+            val space = pendingSpace || (before.isNotEmpty() && !before[0].isWhitespace() && before[0] !in "([{\"'«-/@’")
+            ic.commitText((if (space) " " else "") + words[0], 1)
+            lastGlide = words[0]
+            pendingSpace = true
+            lastSpace = 0
+            view?.showAlts(words)
+        }
     }
 
-    fun pickKeyboard() = (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+    /** One of the other guesses tapped in the strip: swap it for the word just glided. */
+    fun swapGlide(word: String) {
+        val ic = currentInputConnection ?: return
+        val last = lastGlide ?: return
+        if (ic.getTextBeforeCursor(last.length, 0)?.toString() != last) return
+        ic.deleteSurroundingText(last.length, 0)
+        ic.commitText(word, 1)
+        lastGlide = word
+        pendingSpace = true
+    }
+
+    fun showShortcuts() { panel?.open() }
+    private fun hideShortcuts() { panel?.close() }
 
     /** A recent copy tapped in the top row. */
     fun paste(entry: Hub.Recent) {

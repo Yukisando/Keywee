@@ -27,9 +27,11 @@ class KeyweeService : Service() {
         const val CHANNEL = "link-quiet"
         private const val ID = 1
 
+        /** Only when the Keywee keyboard is not in use: the keyboard keeps the links up itself, without a notification. */
         fun start(c: Context) {
             Hub.init(c)
             if (!Hub.hasPcs) return
+            if (Hub.keyboardActive(c)) { stop(c); return }
             try { ContextCompat.startForegroundService(c, Intent(c, KeyweeService::class.java)) } catch (_: Exception) {}
         }
 
@@ -52,7 +54,7 @@ class KeyweeService : Service() {
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         ServiceCompat.startForeground(this, ID, build(), type)
         Hub.addListener(listener)
-        Hub.start()
+        Hub.acquire("service")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,7 +64,7 @@ class KeyweeService : Service() {
 
     override fun onDestroy() {
         Hub.removeListener(listener)
-        Hub.stop()
+        Hub.release("service")
         super.onDestroy()
     }
 
