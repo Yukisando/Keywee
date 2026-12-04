@@ -73,6 +73,18 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- The Keywee keyboard: as the selected keyboard it may read copies in the background and send them to the PCs. -->
+        <service
+            android:name=".KeyweeKeyboard"
+            android:exported="true"
+            android:label="Keywee"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+
         <service
             android:name=".ClipTileService"
             android:exported="true"

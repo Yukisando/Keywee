@@ -14,6 +14,8 @@ import java.io.File
 /** One clipboard entry: text, or a picture (PNG or JPEG bytes, as the PC accepts both). */
 class ClipItem private constructor(val text: String?, val image: ByteArray?) {
     val hash: String = Protocol.sha256(image ?: ("t:" + text).toByteArray())
+    /** Marked sensitive by the app that copied it (a password manager): shown as dots in the keyboard. */
+    var sensitive = false
 
     companion object {
         const val MAX_TEXT = 1024 * 1024
@@ -41,7 +43,8 @@ object ClipboardBridge {
             return readImage(c, uri!!)
         }
         val text = item.coerceToText(c)?.toString() ?: return null
-        return if (text.isNotEmpty() && text.length < ClipItem.MAX_TEXT) ClipItem.text(text) else null
+        val secret = desc.extras?.let { it.getBoolean("android.content.extra.IS_SENSITIVE") } == true
+        return if (text.isNotEmpty() && text.length < ClipItem.MAX_TEXT) ClipItem.text(text).also { it.sensitive = secret } else null
     }
 
     private fun readImage(c: Context, uri: android.net.Uri): ClipItem? = try {
@@ -60,15 +63,17 @@ object ClipboardBridge {
     /** Puts a PC's entry on the phone's clipboard. Pictures go through a file this app shares (FileProvider). */
     fun write(c: Context, item: ClipItem) {
         val clip = if (item.text != null) ClipData.newPlainText("Keywee", item.text)
-        else {
-            val dir = File(c.cacheDir, "clip").apply { mkdirs() }
-            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
-            val jpeg = item.image!!.size > 2 && item.image[0] == 0xFF.toByte() && item.image[1] == 0xD8.toByte()
-            val file = File(dir, "pc-${System.currentTimeMillis()}.${if (jpeg) "jpg" else "png"}")
-            file.writeBytes(item.image)
-            val uri = FileProvider.getUriForFile(c, "${c.packageName}.files", file)
-            ClipData.newUri(c.contentResolver, "Picture from PC", uri)
-        }
+        else ClipData.newUri(c.contentResolver, "Picture from PC", fileFor(c, item).first)
         cm(c).setPrimaryClip(clip)
+    }
+
+    /** A picture as a file other apps may read (FileProvider): its address and type. Keeps the last few. */
+    fun fileFor(c: Context, item: ClipItem): Pair<android.net.Uri, String> {
+        val dir = File(c.cacheDir, "clip").apply { mkdirs() }
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
+        val jpeg = item.image!!.size > 2 && item.image[0] == 0xFF.toByte() && item.image[1] == 0xD8.toByte()
+        val file = File(dir, "pc-${System.currentTimeMillis()}.${if (jpeg) "jpg" else "png"}")
+        file.writeBytes(item.image)
+        return FileProvider.getUriForFile(c, "${c.packageName}.files", file) to (if (jpeg) "image/jpeg" else "image/png")
     }
 }

@@ -42,18 +42,29 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         KeyweeService.start(this)
         Hub.pokeAll()
+        push() // the keyboard may have been turned on in Android settings meanwhile
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         focused = hasFocus
+        if (hasFocus) push() // back from the keyboard picker
         if (hasFocus) window.decorView.postDelayed({ if (focused) Hub.shareClipboardNow(this) }, 300)
     }
 
     private fun state(): String = JSONObject(Hub.stateJson())
         .put("update", JSONObject().put("state", Updater.state).put("detail", Updater.detail)
             .put("latest", Updater.latest ?: JSONObject.NULL).put("version", Updater.installedName(this)))
+        .put("keyboard", keyboardState())
         .toString()
+
+    /** off = not turned on in Android settings, on = turned on but another keyboard is in use, active = in use. */
+    private fun keyboardState(): String {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        val mine = imm.enabledInputMethodList.firstOrNull { it.packageName == packageName } ?: return "off"
+        val current = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+        return if (current == mine.id) "active" else "on"
+    }
 
     private fun push() = runOnUiThread { events?.success(state()) }
 
@@ -106,6 +117,11 @@ class MainActivity : FlutterActivity() {
                     startActivity(android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
                         .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, KeyweeService.CHANNEL))
+                    result.success(null)
+                }
+                "keyboard" -> {
+                    if (arg("pick")) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
+                    else startActivity(android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))
                     result.success(null)
                 }
                 "update" -> { Updater.run(this, install = arg("install")); result.success(null) }

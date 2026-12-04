@@ -41,6 +41,7 @@ class Core {
       _m.invokeMethod<String>('pairManual', {'name': name, 'host': host, 'passphrase': passphrase, 'port': port});
   static void settings({double? speed, bool? natural, bool? boot}) =>
       _m.invokeMethod('settings', {'speed': speed, 'natural': natural, 'boot': boot});
+  static void keyboard({required bool pick}) => _m.invokeMethod('keyboard', {'pick': pick});
   static void update({required bool install}) => _m.invokeMethod('update', {'install': install});
 }
 
@@ -89,10 +90,11 @@ class AppState {
   final double speed;
   final bool natural, boot;
   final UpdateInfo update;
+  final String keyboard; // off: not turned on in Android settings, on: turned on but another is in use, active
 
-  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update);
+  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard);
 
-  static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null));
+  static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off');
 
   PcInfo? get selected => pcs.where((p) => p.selected).firstOrNull;
 
@@ -110,6 +112,7 @@ class AppState {
       j['boot'] as bool,
       UpdateInfo((u['state'] ?? 'idle') as String, (u['detail'] ?? '') as String, (u['version'] ?? '') as String,
           u['latest'] as String?),
+      (j['keyboard'] ?? 'off') as String,
     );
   }
 }

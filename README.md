@@ -94,10 +94,12 @@ On the phone:
   Ctrl then C copies).
 - With several PCs, tap one at the top to drive it.
 - **Clipboard:** what you copy on a PC lands on the phone by itself, even with Keywee in the background
-  (its notification keeps the link up). Android does not let apps read the phone's clipboard in the background,
-  so what you copy on the phone is sent as soon as you open Keywee, or with one tap: **Send clipboard** in
-  Keywee's notification, the **Send clipboard** quick-settings tile, or **Share > Keywee** from any app
-  (pictures too). It reaches every connected PC.
+  (its notification keeps the link up; Settings > Hide the notification turns it off, the link keeps running).
+  Android lets only the keyboard in use read the phone's clipboard in the background, so with the **Keywee
+  keyboard** (Swiss French QWERTZ; Settings > Keywee keyboard) everything you copy on the phone goes to your PCs
+  by itself, and its top row holds your last copies, one tap to paste. Without it, phone copies are sent as soon
+  as you open Keywee, or with one tap: **Send clipboard** in Keywee's notification, the **Send clipboard**
+  quick-settings tile, or **Share > Keywee** from any app (pictures too). It reaches every connected PC.
 - **Updates:** Settings > Check. Keywee downloads the new version from GitHub and installs it (Android asks the
   first time).
 

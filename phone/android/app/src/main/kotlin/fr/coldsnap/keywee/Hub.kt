@@ -22,9 +22,25 @@ object Hub {
     private val links = ConcurrentHashMap<String, PcLink>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val recent = ArrayDeque<String>()
+
+    /** A recent copy (phone or PC), for the keyboard's top row. Memory only: gone when the app process ends. */
+    class Recent(val item: ClipItem, val fromPc: String?) { @Volatile var thumb: android.graphics.Bitmap? = null }
+    private val history = ArrayDeque<Recent>()
+    val recentClips: List<Recent> get() = synchronized(history) { history.toList() }
+
+    private fun addHistory(item: ClipItem, from: String?) {
+        synchronized(history) {
+            if (history.firstOrNull()?.item?.hash == item.hash) return
+            history.removeAll { it.item.hash == item.hash }
+            history.addFirst(Recent(item, from))
+            while (history.size > 6) history.removeLast()
+        }
+        changed()
+    }
     private val main = Handler(Looper.getMainLooper())
     @Volatile var lastClipNote: String? = null; private set
     @Volatile private var running = false
+    val isRunning get() = running
 
     fun init(c: Context) {
         if (::app.isInitialized) return
@@ -125,6 +141,7 @@ object Hub {
     /** Something copied on the phone: to every connected PC. False if it was already shared (or came from a PC). */
     fun share(item: ClipItem, except: PcLink? = null): Boolean {
         if (!remember(item.hash)) return false
+        addHistory(item, except?.pcName)
         val msg = clipMsg(item)
         val sent = links.values.filter { it !== except && it.state == PcLink.State.Connected }
         sent.forEach { it.send(msg) }
@@ -139,6 +156,7 @@ object Hub {
     fun shareClipboardNow(c: Context, force: Boolean = false): String {
         val item = ClipboardBridge.read(c) ?: return "Nothing to send: the clipboard is empty"
         if (force) synchronized(this) { recent.remove(item.hash) }
+        addHistory(item, null)
         if (connectedCount() == 0) return "No PC connected"
         return if (share(item)) lastClipNote ?: "Sent" else "Already on your PCs"
     }

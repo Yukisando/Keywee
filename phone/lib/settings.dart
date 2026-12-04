@@ -56,11 +56,35 @@ class SettingsSheet extends StatelessWidget {
         const Text('Clipboard', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
         Text(
-          'What you copy on a PC lands on the phone by itself. Android doesn\'t let apps read the phone\'s clipboard in '
-          'the background, so phone copies are sent when Keywee is open, or with one tap: "Send clipboard" in Keywee\'s '
-          'notification, the Send clipboard quick-settings tile, or Share > Keywee (pictures too).',
+          'What you copy on a PC lands on the phone by itself. Without the Keywee keyboard, phone copies are sent when '
+          'Keywee is open, or with one tap: "Send clipboard" in Keywee\'s notification, the Send clipboard quick-settings '
+          'tile, or Share > Keywee (pictures too).',
           style: caption,
         ),
+        const Divider(height: 32),
+        const Text('Keywee keyboard', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Text(
+          switch (state.keyboard) {
+            'active' => 'In use: everything you copy on the phone goes to your PCs by itself. Its top row holds your '
+                'last copies, one tap to paste. The globe key goes back to your other keyboard.',
+            'on' => 'Turned on, but another keyboard is in use. Choose Keywee to send your copies to the PCs by itself.',
+            _ => 'Android only lets the keyboard in use read what you copy in the background. With the Keywee keyboard '
+                '(Swiss French QWERTZ), every phone copy goes to your PCs by itself. Turn it on in Android settings, '
+                'then choose it.',
+          },
+          style: caption,
+        ),
+        if (state.keyboard != 'active') ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonal(
+              onPressed: () => Core.keyboard(pick: state.keyboard == 'on'),
+              child: Text(state.keyboard == 'on' ? 'Choose Keywee' : 'Turn it on'),
+            ),
+          ),
+        ],
         const Divider(height: 32),
         Row(children: [
           Expanded(
