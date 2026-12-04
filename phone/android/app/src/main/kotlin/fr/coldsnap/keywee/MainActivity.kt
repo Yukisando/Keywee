@@ -26,10 +26,14 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Hub.init(this)
         super.onCreate(savedInstanceState)
+        // one request for everything: Android drops a second one asked while the first is showing
+        val ask = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            ask += Manifest.permission.POST_NOTIFICATIONS
+        if (intent?.getBooleanExtra("mic", false) == true && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            ask += Manifest.permission.RECORD_AUDIO
+        if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), 2)
         openSettings = intent?.getBooleanExtra("settings", false) == true
-        askMic(intent)
         KeyweeService.start(this)
         Updater.listen { runOnUiThread { push() } }
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
@@ -51,7 +55,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+        val mic = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
+        if (requestCode == 2 && mic >= 0 && grantResults.getOrNull(mic) == PackageManager.PERMISSION_GRANTED) {
             android.widget.Toast.makeText(this, "Microphone allowed: tap the mic on the keyboard to dictate", android.widget.Toast.LENGTH_LONG).show()
             moveTaskToBack(true) // back to the app you were typing in
         }

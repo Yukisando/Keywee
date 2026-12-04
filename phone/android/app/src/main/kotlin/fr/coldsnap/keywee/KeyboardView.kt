@@ -130,7 +130,6 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         holdMs = prefs.getFloat("holdDelay", 180f).toLong().coerceIn(80L, 800L)
         loadAim(prefs.getString("aim", null))
     }
-    init { loadHaptic() }
     private fun haptic() { try { tick?.let { vibrator?.vibrate(it) } } catch (_: Exception) {} }
 
     // ---- touch state ----
@@ -283,7 +282,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             val dd = ux * ux + uy * uy
             if (dd > 2.2f) continue
             var s = -dd / (2 * 0.42f * 0.42f)
-            if (odds != null) s += 0.7f * ln(0.85f * odds[k.text[0] - 'a'] + 0.15f / 26f)
+            if (odds != null) s += 0.5f * ln(0.7f * odds[k.text[0] - 'a'] + 0.3f / 26f) // a tap in a key's middle keeps it
             if (s > bestScore) { bestScore = s; best = k }
         }
         return best
@@ -892,6 +891,9 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         else if (shift == Shift.ONCE) shift = Shift.OFF
         invalidate()
     }
+
+    // last, so every field it fills (the aim table included) already exists
+    init { loadHaptic() }
 
     private fun cancelAll() {
         ptrs.values.forEach { p -> p.long?.let { handler.removeCallbacks(it) } }
