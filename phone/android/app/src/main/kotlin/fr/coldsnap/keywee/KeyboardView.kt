@@ -84,6 +84,11 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private var lastShiftTap = 0L
     private var shiftHeld = false
     private var typedWhileShiftHeld = false
+    // Symbols opened with ?123: one symbol typed and the letters come back. Held ?123: they come back on release.
+    // (A field that opens on symbols, like a phone number, stays there.)
+    private var symAutoBack = false
+    private var symHeld = false
+    private var typedWhileSymHeld = false
 
     // ---- sizes (measured from Gboard on the S24) and look ----
     private val dp = resources.displayMetrics.density
@@ -171,6 +176,8 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         wordTaps.clear()
         loadHaptic() // the strength may have changed in Settings
         page = startPage
+        symAutoBack = false
+        symHeld = false
         enterLabel = enter
         if (shift != Shift.LOCK) shift = Shift.OFF
         alts = emptyList()
@@ -724,6 +731,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 shiftHeld = true
                 typedWhileShiftHeld = false
             }
+            // the symbols open as the finger lands, so another finger can type one while this one holds the key
+            T.SYM1, T.SYM2 -> {
+                if (page == 0) { symAutoBack = true; if (shift != Shift.LOCK) shift = Shift.OFF }
+                page = if (key.t == T.SYM1) 1 else 2
+                symHeld = true
+                typedWhileSymHeld = false
+            }
             else -> {}
         }
         if (key.pops.isNotEmpty() || key.t == T.SPACE) {
@@ -884,13 +898,16 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             T.SPACE -> if (!p.cursorMoved) { acceptAim(); ime.space(); wordTaps.clear() }
             T.BACK -> if (!p.repeated) { pendingAim = null; if (wordTaps.isNotEmpty()) wordTaps.removeAt(wordTaps.size - 1); ime.backspace() }
             T.SHIFT -> {}
-            T.SYM1 -> { page = 1; if (shift != Shift.LOCK) shift = Shift.OFF }
-            T.SYM2 -> page = 2
-            T.ABC -> page = 0
+            T.SYM1, T.SYM2 -> {}
+            T.ABC -> { page = 0; symAutoBack = false }
             T.EMOJI -> ime.showEmoji()
             T.ENTER -> { acceptAim(); wordTaps.clear(); ime.enter() }
         }
         if (k?.t == T.BACK) { repeat?.let { handler.removeCallbacks(it) }; repeat = null }
+        if (k?.t == T.SYM1 || k?.t == T.SYM2) {
+            symHeld = false
+            if (typedWhileSymHeld && symAutoBack) { page = 0; symAutoBack = false }
+        }
         if (k?.t == T.SHIFT) {
             shiftHeld = false
             if (typedWhileShiftHeld && shift != Shift.LOCK) shift = Shift.OFF
@@ -903,6 +920,10 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         ime.type(if (upper) s.uppercase() else s)
         if (shiftHeld) typedWhileShiftHeld = true
         else if (shift == Shift.ONCE) shift = Shift.OFF
+        if (page != 0) {
+            if (symHeld) typedWhileSymHeld = true
+            else if (symAutoBack) { page = 0; symAutoBack = false }
+        }
         invalidate()
     }
 
@@ -916,6 +937,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         repeat = null
         popup = null
         shiftHeld = false
+        symHeld = false
     }
 }
 

@@ -14,6 +14,7 @@ interface IInputSink
     void Button(int id, bool down);
     void Wheel(int delta, bool horizontal);
     void Key(ushort vk, ushort scan, bool extended, bool up);
+    void Text(string text);
 }
 
 sealed class NativeInput : IInputSink
@@ -22,6 +23,7 @@ sealed class NativeInput : IInputSink
     public void Button(int id, bool down) => Native.InjectButton(id, down);
     public void Wheel(int delta, bool horizontal) => Native.InjectWheel(delta, horizontal);
     public void Key(ushort vk, ushort scan, bool extended, bool up) => Native.InjectKey(vk, scan, extended, up);
+    public void Text(string text) => Native.InjectText(text);
 }
 
 // One TCP connection between the two PCs. Both sides listen; a side with a peer address also dials out.
@@ -30,7 +32,7 @@ sealed class NativeInput : IInputSink
 // Plaintext inside a frame: byte type + payload (input events, clipboard text, control messages).
 sealed class Link
 {
-    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MControl = 6, MImage = 10;
+    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MControl = 6, MImage = 10, MText = 11; // a peer ignores types it does not know (MText: 2.3, key remaps)
     const byte CStopped = 0, CStarted = 1, CRelease = 2;
     public const byte MHelloV1 = 7, MHello = 8, MAuth = 9, Version = 2;
     // MaxFrame: what we accept. ShareKM 1.x drops the link on a frame over 4 MiB, so we never send one (PeerSendLimit).
@@ -157,6 +159,7 @@ sealed class Link
     public void SendKey(ushort vk, ushort scan, bool extended, bool up) =>
         Send(MKey, w => { w.Write(vk); w.Write(scan); w.Write(extended); w.Write(up); });
     public void SendClipboard(string text) => Send(MClip, w => w.Write(text));
+    public void SendText(string text) => Send(MText, w => w.Write(text));
 
     // False when the PNG is too big for the other PC (see PeerSendLimit).
     public bool SendImage(byte[] png)
@@ -486,6 +489,7 @@ sealed class Link
             case MKey: Input.Key(r.ReadUInt16(), r.ReadUInt16(), r.ReadBoolean(), r.ReadBoolean()); break;
             case MClip: ClipboardReceived?.Invoke(r.ReadString()); break;
             case MImage: ImageReceived?.Invoke(r.ReadBytes(body.Length - 1)); break;
+            case MText: Input.Text(r.ReadString()); break;
             case MControl:
                 var s = r.ReadByte();
                 if (s == CRelease) ReleaseRequested?.Invoke();

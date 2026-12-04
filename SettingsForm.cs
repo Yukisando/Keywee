@@ -42,6 +42,9 @@ interface ISettingsHost
     Task InstallUpdate();
     IReadOnlyList<PhoneHub.Phone> Phones { get; }
     int PhonePort { get; }
+    IReadOnlyList<Remap> Remaps { get; }
+    void SetRemaps(IReadOnlyList<Remap> remaps);
+    void BeginRecordChord(Action<Chord?> done);
 }
 
 sealed class SettingsForm : Form
@@ -52,8 +55,11 @@ sealed class SettingsForm : Form
 
     readonly ISettingsHost _app;
     readonly Pill _status = new(), _hotkey = new() { KeyCap = true }, _secStatus = new();
-    readonly Label _connHint, _rateValue, _secHint, _updateHint, _phoneList;
-    readonly ModernButton _pairPhone, _pause, _connect, _record, _copy, _show, _apply, _updateButton;
+    readonly Label _connHint, _rateValue, _secHint, _updateHint, _phoneList, _remapSummary;
+    readonly ModernButton _pairPhone, _pause, _connect, _connectAddress, _record, _copy, _show, _apply, _updateButton;
+    internal readonly TabStrip _deviceTabs = new() { AccessibleName = "Computers or phones" };
+    readonly Card _computersCard = new(), _phonesCard = new();
+    readonly InfoIcon _deviceInfo = new();
     readonly InputBox _pass = new();
     readonly Card _security = new();
     readonly ToggleSwitch _admin = new() { AccessibleName = "Run as administrator" }, _startup = new() { AccessibleName = "Start with Windows" },
@@ -129,31 +135,40 @@ sealed class SettingsForm : Form
         me.Controls.Add(_copy, 1, 0);
         Section(left, "This computer", me);
 
-        var others = new Card();
+        // Computers and phones share one place, as two tabs. Computers on the network show up by themselves;
+        // typing an address lives under Advanced.
+        var tabsRow = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 20, 0, 8), Anchor = AnchorStyles.Left };
+        tabsRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tabsRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _deviceTabs.Tabs.Add("Computers");
+        _deviceTabs.Tabs.Add("Phones");
+        _deviceTabs.Anchor = AnchorStyles.Left;
+        _deviceInfo.Anchor = AnchorStyles.Left;
+        tabsRow.Controls.Add(_deviceTabs, 0, 0);
+        tabsRow.Controls.Add(_deviceInfo, 1, 0);
+        left.Controls.Add(tabsRow);
+
         _peers.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         _peers.Margin = new Padding(0, 0, 0, 8);
-        Span(others, _peers, 0);
-        _peers.List.SelectedIndexChanged += (_, _) => { if (_peers.List.SelectedItem is PeerItem p) _address.Box.Text = p.Ip; };
-        _peers.List.DoubleClick += (_, _) => { if (_peers.List.SelectedItem is PeerItem) Connect(); };
-        _address.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        _address.Box.Text = _app.Peer;
-        _address.Box.PlaceholderText = "IP address or computer name";
-        _address.Box.AccessibleName = "Other computer's address";
-        _connect = MakeButton("&Connect", true, (_, _) => Connect());
-        others.Controls.Add(_address, 0, 1);
-        others.Controls.Add(_connect, 1, 1);
-        Section(left, "Other computers", others,
-            info: "Pick a computer above or type its address. Connecting from either PC is enough, and it is remembered.");
+        Span(_computersCard, _peers, 0);
+        _peers.List.SelectedIndexChanged += (_, _) => RefreshState();
+        _peers.List.DoubleClick += (_, _) => { if (_peers.List.SelectedItem is PeerItem) ConnectSelected(); };
+        _connect = MakeButton("&Connect", true, (_, _) => ConnectSelected());
+        var pickHint = Lbl("Computers running Keywee on this network show up here.", Theme.Caption, true, Inner - 120, Padding.Empty);
+        pickHint.Anchor = AnchorStyles.Left;
+        _computersCard.Controls.Add(pickHint, 0, 1);
+        _computersCard.Controls.Add(_connect, 1, 1);
+        AddCard(left, _computersCard);
 
         // Phones: the Keywee Android app. Pairing = scanning a QR code with this PC's address and the passphrase.
-        var phones = new Card();
         _phoneList = Lbl("", Theme.Body, false, Inner - 150, Padding.Empty);
         _phoneList.Anchor = AnchorStyles.Left;
         _pairPhone = MakeButton("Pair a p&hone", false, (_, _) => PairPhone());
-        phones.Controls.Add(_phoneList, 0, 0);
-        phones.Controls.Add(_pairPhone, 1, 0);
-        Section(left, "Phones", phones,
-            info: "The Keywee app turns an Android phone into a touchpad and keyboard for this PC, and shares the clipboard (text and pictures) both ways.");
+        _phonesCard.Controls.Add(_phoneList, 0, 0);
+        _phonesCard.Controls.Add(_pairPhone, 1, 0);
+        AddCard(left, _phonesCard);
+        _deviceTabs.SelectedChanged += (_, _) => ShowDeviceTab();
+        ShowDeviceTab();
 
         // ---- right column: pairing and preferences ----
         var right = Column();
@@ -211,6 +226,20 @@ sealed class SettingsForm : Form
         _chime.CheckedChanged += (_, _) => _app.SetActiveCues(_flash.Checked, _chime.Checked);
         Span(general, ToggleRow("Glow when switching here", _flash, 12), 3);
         Span(general, ToggleRow("Sound when switching here", _chime, 12), 4);
+        // Key remaps: a shortcut typed on this keyboard becomes a character or another shortcut. Edited in its own window.
+        var remapRow = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = new Padding(0, 12, 0, 0), Anchor = AnchorStyles.Left | AnchorStyles.Right };
+        remapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        remapRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var remapText = Column();
+        remapText.Anchor = AnchorStyles.Left;
+        remapText.Controls.Add(Labeled("Key remaps", "Make a shortcut type a character or another shortcut, for example Alt +\u2190 types <. Works in every app, and on the other PC while you control it.", Theme.Body, Padding.Empty));
+        _remapSummary = Lbl("", Theme.Caption, true, Inner - 130, Padding.Empty);
+        remapText.Controls.Add(_remapSummary);
+        var editRemaps = MakeButton("&Edit...", false, (_, _) => EditRemaps());
+        editRemaps.Anchor = AnchorStyles.Right;
+        remapRow.Controls.Add(remapText, 0, 0);
+        remapRow.Controls.Add(editRemaps, 1, 0);
+        Span(general, remapRow, 5);
         Section(right, "General", general);
 
         var updates = new Card();
@@ -263,6 +292,20 @@ sealed class SettingsForm : Form
         _startupHint = Lbl("", Theme.Caption, true, Inner, new Padding(0, 8, 0, 0));
         Span(admin, _startupHint, 3);
         Section(advLeft, "Administrator", admin, first: true);
+
+        // A computer that does not show up by itself (another subnet, a VPN): by address.
+        var byAddress = new Card();
+        _address.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _address.Box.Text = _app.Peer;
+        _address.Box.PlaceholderText = "IP address or computer name";
+        _address.Box.AccessibleName = "Other computer's address";
+        _address.Box.Enter += (_, _) => AcceptButton = _connectAddress;
+        _address.Box.Leave += (_, _) => AcceptButton = _connect;
+        _connectAddress = MakeButton("Co&nnect", false, (_, _) => Connect());
+        byAddress.Controls.Add(_address, 0, 0);
+        byAddress.Controls.Add(_connectAddress, 1, 0);
+        Section(advLeft, "Connect by address", byAddress,
+            info: "For a computer that does not show up under Computers by itself, for example on another network or over a VPN. Connecting from either PC is enough, and it is remembered.");
 
         var perf = new Card();
         var rateLabel = Lbl("Mouse update rate", Theme.Body, false, 0, Padding.Empty);
@@ -343,7 +386,7 @@ sealed class SettingsForm : Form
     }
 
     // A label, followed by an (i) with more to say when there is any (help lives there, not in caption paragraphs).
-    static Control Labeled(string text, string? info, Font font, Padding margin)
+    internal static Control Labeled(string text, string? info, Font font, Padding margin)
     {
         var label = Lbl(text, font, false, 0, Padding.Empty);
         label.Anchor = AnchorStyles.Left;
@@ -371,13 +414,21 @@ sealed class SettingsForm : Form
         return row;
     }
 
+    static void AddCard(TableLayoutPanel column, Card card)
+    {
+        card.MinimumSize = new Size(CardWidth, 0);
+        card.MaximumSize = new Size(CardWidth, 0);
+        card.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        column.Controls.Add(card);
+    }
+
     static void Span(Card card, Control c, int row)
     {
         card.Controls.Add(c, 0, row);
         card.SetColumnSpan(c, 2);
     }
 
-    static Label Lbl(string text, Font font, bool secondary, int maxWidth, Padding margin) => new()
+    internal static Label Lbl(string text, Font font, bool secondary, int maxWidth, Padding margin) => new()
     {
         Text = text, Font = font, AutoSize = true, Margin = margin, Tag = secondary ? "secondary" : null, UseMnemonic = false,
         MaximumSize = new Size(maxWidth, 0),
@@ -410,7 +461,7 @@ sealed class SettingsForm : Form
         Invalidate(true);
     }
 
-    static void PaintTree(Control parent, Color back)
+    internal static void PaintTree(Control parent, Color back)
     {
         var p = Theme.Current;
         foreach (Control c in parent.Controls)
@@ -563,6 +614,32 @@ sealed class SettingsForm : Form
         RefreshState();
     }
 
+    void ShowDeviceTab()
+    {
+        bool phones = _deviceTabs.Selected == 1;
+        _computersCard.Visible = !phones;
+        _phonesCard.Visible = phones;
+        _deviceInfo.Info = phones
+            ? "The Keywee app turns an Android phone into a touchpad and keyboard for this PC, and shares the clipboard (text and pictures) both ways."
+            : "Pick a computer and press Connect (or double-click it). Connecting from either PC is enough, and it is remembered. Not listed? Advanced settings > Connect by address.";
+        _deviceInfo.AccessibleName = phones ? "More about Phones" : "More about Computers";
+    }
+
+    void ConnectSelected()
+    {
+        if (_peers.List.SelectedItem is not PeerItem p) { _peers.List.Focus(); return; }
+        _address.Box.Text = p.Ip;
+        _app.ConnectTo(p.Ip);
+        RefreshState();
+    }
+
+    void EditRemaps()
+    {
+        using var f = new RemapForm(_app);
+        f.ShowDialog(this);
+        RefreshState();
+    }
+
     void PairPhone()
     {
         if (_app.Passphrase.Length == 0) return;
@@ -578,6 +655,9 @@ sealed class SettingsForm : Form
             : phoneList.Count == 0 ? "No phone connected"
             : string.Join(Environment.NewLine, phoneList.Select(ph => $"{ph.Name} ({ph.Address})"));
         _pairPhone.Enabled = _app.Passphrase.Length > 0;
+        var remaps = _app.Remaps;
+        _remapSummary.Text = remaps.Count == 0 ? "None yet"
+            : string.Join(Environment.NewLine, remaps.Take(3).Select(r => $"{r.From.Display()}  types  {r.OutputDisplay}")) + (remaps.Count > 3 ? $"{Environment.NewLine}and {remaps.Count - 3} more" : "");
         var key = TrayApp.KeyName(_app.Hotkey);
         if (!_recording) _hotkey.Text = key;
         var sec = _app.Security;
@@ -660,5 +740,7 @@ sealed class SettingsForm : Form
         var current = _app.Connected ? _app.PeerEndpoint : null;
         var items = _app.Peers.Select(p => new PeerItem(p.Id, p.Name, p.Address.ToString(), p.Address.ToString() == current)).ToList();
         _peers.SetItems(items, (_peers.List.SelectedItem as PeerItem)?.Id);
+        var sel = _peers.List.SelectedItem as PeerItem;
+        _connect.Enabled = sel is { Connected: false };
     }
 }

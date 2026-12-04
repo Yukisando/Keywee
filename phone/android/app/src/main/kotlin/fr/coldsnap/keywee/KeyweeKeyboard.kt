@@ -67,7 +67,13 @@ class KeyweeKeyboard : InputMethodService() {
         try { Hub.shareClipboardNow(this) } catch (_: Exception) {}
     }
 
+    /** Light or dark, like the phone: the views below take their colours from this when they are made. */
+    private val systemDark get() = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+    private var viewsDark: Boolean? = null
+
     override fun onCreateInputView(): View {
+        viewsDark = systemDark
         val kb = KeyboardView(this, this)
         val sp = ShortcutPanel(this,
             onPick = { s -> Shortcuts.used(this, s); type(s); hideShortcuts() },
@@ -96,6 +102,8 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        // the phone went dark (or light) since the keys were made: make them again in the new colours
+        if (viewsDark != null && viewsDark != systemDark) setInputView(onCreateInputView())
         super.onStartInputView(info, restarting)
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME

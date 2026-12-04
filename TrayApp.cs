@@ -19,6 +19,9 @@ sealed class Config
     // Cues when this PC's screen becomes the one the keyboard and mouse drive. See ActiveCue.
     public bool FlashOnActive { get; set; } = true;
     public bool ChimeOnActive { get; set; } = true;
+    // Key remaps (Settings > General > Key remaps): a chord typed on this PC's keyboard becomes text or another chord.
+    public List<Dictionary<string, string>> Remaps => Remap.WriteAll(RemapList);
+    [JsonIgnore] public List<Remap> RemapList { get; set; } = [];
     // The version that last ran, to say "installed" / "updated" once.
     public string LastVersion { get; set; } = "";
     [JsonIgnore] public bool IsNew { get; private set; } // no config file yet: first run
@@ -68,6 +71,7 @@ sealed class Config
                     case "runasadmin": c.RunAsAdmin = Bool(v, c.RunAsAdmin); break;
                     case "flashonactive": c.FlashOnActive = Bool(v, c.FlashOnActive); break;
                     case "chimeonactive": c.ChimeOnActive = Bool(v, c.ChimeOnActive); break;
+                    case "remaps": c.RemapList = Remap.ReadAll(v); break;
                     case "lastversion" when v.ValueKind == JsonValueKind.String: c.LastVersion = v.GetString()!; break;
                 }
             }
@@ -133,6 +137,12 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     long _hotkeyAt, _mouseAt, _escSince;
     Native.POINT _lock;
     Action<Keys?>? _record;
+    Action<Chord?>? _recordChord;
+    // Key remaps: modifiers physically held (vk -> scan, extended), trigger keys swallowed until released, and Alt/Win
+    // keys whose release needs a masking key first (else a lone Alt opens the menu bar, a lone Win the Start menu).
+    readonly Dictionary<uint, (ushort scan, bool ext)> _modsDown = [];
+    readonly HashSet<uint> _remapHeld = [], _maskOnRelease = [];
+    const ushort VkMask = 0xE8; // unassigned: does nothing but break an Alt or Win "tap"
     SettingsForm? _settings;
     string? _lastError;
     readonly LinkedList<string> _recentClips = new(); // hashes of the last few entries seen, newest first
@@ -562,8 +572,18 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     }
 
     // The next physical key press goes to done (null = Esc, cancelled) instead of doing anything else.
-    public void BeginRecord(Action<Keys?> done) => _record = done;
-    public void CancelRecord() => _record = null;
+    public void BeginRecord(Action<Keys?> done) { _recordChord = null; _record = done; }
+    public void CancelRecord() { _record = null; _recordChord = null; }
+    // Same, with the modifiers held with it (Esc alone cancels).
+    public void BeginRecordChord(Action<Chord?> done) { _record = null; _recordChord = done; }
+
+    public IReadOnlyList<Remap> Remaps => _cfg.RemapList;
+
+    public void SetRemaps(IReadOnlyList<Remap> remaps)
+    {
+        _cfg.RemapList = [.. remaps];
+        _cfg.Save();
+    }
 
     public void ConnectTo(string address)
     {
@@ -733,6 +753,38 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             {
                 int msg = (int)wParam;
                 bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
+                bool modifier = IsModifier(k.vkCode);
+                if (modifier)
+                {
+                    if (down) _modsDown[k.vkCode] = ((ushort)k.scanCode, (k.flags & Native.LLKHF_EXTENDED) != 0);
+                    else
+                    {
+                        _modsDown.Remove(k.vkCode);
+                        if (_maskOnRelease.Remove(k.vkCode))
+                        {
+                            if (!_forwarding)
+                            {
+                                new Native.InputBatch().Vk(VkMask, false).Vk(VkMask, true)
+                                    .Key((ushort)k.vkCode, (ushort)k.scanCode, (k.flags & Native.LLKHF_EXTENDED) != 0, true).Send();
+                                return 1;
+                            }
+                            _motion.Flush();
+                            _link.SendKey(VkMask, 0, false, false);
+                            _link.SendKey(VkMask, 0, false, true);
+                        }
+                    }
+                }
+                if (_recordChord != null && down && !modifier)
+                {
+                    var done = _recordChord;
+                    _recordChord = null;
+                    _swallowUpVk = (int)k.vkCode;
+                    var mods = HeldMods();
+                    Chord? chord = k.vkCode == VkEscape && mods == Keys.None ? null : new Chord(mods, (Keys)k.vkCode);
+                    MaskHeld();
+                    _ui.Post(_ => done(chord), null);
+                    return 1;
+                }
                 if (_record != null && down && !IsModifier(k.vkCode))
                 {
                     var done = _record;
@@ -760,6 +812,16 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
                     _hotkeyAt = now;
                     return 1;
                 }
+                if (!modifier && _record == null && _recordChord == null)
+                {
+                    if (down && FindRemap(k.vkCode) is { } remap)
+                    {
+                        FireRemap(remap);
+                        _remapHeld.Add(k.vkCode);
+                        return 1;
+                    }
+                    if (!down && _remapHeld.Remove(k.vkCode)) return 1;
+                }
                 if (_forwarding)
                 {
                     if (k.vkCode == VkEscape)
@@ -775,6 +837,83 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         }
     pass:
         return Native.CallNextHookEx(_kbHook, code, wParam, lParam);
+    }
+
+    // ---- key remaps ----
+
+    Keys HeldMods()
+    {
+        Keys m = Keys.None;
+        foreach (var vk in _modsDown.Keys)
+            m |= vk switch
+            {
+                0xA0 or 0xA1 or 0x10 => Keys.Shift,
+                0xA2 or 0xA3 or 0x11 => Keys.Control,
+                0xA4 or 0xA5 or 0x12 => Keys.Alt,
+                _ => Keys.LWin,
+            };
+        return m;
+    }
+
+    Remap? FindRemap(uint vk)
+    {
+        if (_cfg.RemapList.Count == 0) return null;
+        // A key-up can go missing (Win+L, a lost hook): on this PC, Windows' own key state says what is really down.
+        if (!_forwarding)
+            foreach (var m in _modsDown.Keys.ToList())
+                if (Native.GetAsyncKeyState((int)m) >= 0) _modsDown.Remove(m);
+        var mods = HeldMods();
+        foreach (var r in _cfg.RemapList)
+            if ((uint)r.From.Key == vk && r.From.Mods == mods) return r;
+        return null;
+    }
+
+    // Held Alt and Win keys get a masking key before their release, so letting go of them does not open a menu.
+    void MaskHeld()
+    {
+        foreach (var vk in _modsDown.Keys)
+            if (vk is 0xA4 or 0xA5 or 0x12 or 0x5B or 0x5C) _maskOnRelease.Add(vk);
+    }
+
+    // Lets go of the held modifiers, types the remap's output, then presses them again (so Alt+Right, Alt+Right
+    // keeps working while Alt stays down). On the PC being controlled when forwarding, on this one otherwise.
+    void FireRemap(Remap r)
+    {
+        var held = _modsDown.ToList();
+        bool mask = held.Any(h => h.Key is 0xA4 or 0xA5 or 0x12 or 0x5B or 0x5C);
+        var outKeys = new List<(ushort vk, bool up)>();
+        if (r.To is { } to)
+        {
+            var mods = new List<ushort>();
+            if (to.Mods.HasFlag(Keys.Control)) mods.Add(0xA2);
+            if (to.Mods.HasFlag(Keys.Shift)) mods.Add(0xA0);
+            if (to.Mods.HasFlag(Keys.Alt)) mods.Add(0xA4);
+            if (to.Mods.HasFlag(Keys.LWin)) mods.Add(0x5B);
+            foreach (var m in mods) outKeys.Add((m, false));
+            outKeys.Add(((ushort)to.Key, false));
+            outKeys.Add(((ushort)to.Key, true));
+            for (int i = mods.Count - 1; i >= 0; i--) outKeys.Add((mods[i], true));
+        }
+        if (_forwarding)
+        {
+            _motion.Flush();
+            if (mask) { _link.SendKey(VkMask, 0, false, false); _link.SendKey(VkMask, 0, false, true); }
+            foreach (var (vk, (scan, ext)) in held) _link.SendKey((ushort)vk, scan, ext, true);
+            if (r.Text != null) _link.SendText(r.Text);
+            foreach (var (vk, up) in outKeys) _link.SendKey(vk, Native.ScanOf(vk), Native.IsExtended(vk), up);
+            foreach (var (vk, (scan, ext)) in held) _link.SendKey((ushort)vk, scan, ext, false);
+        }
+        else
+        {
+            var b = new Native.InputBatch();
+            if (mask) b.Vk(VkMask, false).Vk(VkMask, true);
+            foreach (var (vk, (scan, ext)) in held) b.Key((ushort)vk, scan, ext, true);
+            if (r.Text != null) b.Text(r.Text);
+            foreach (var (vk, up) in outKeys) b.Vk(vk, up);
+            foreach (var (vk, (scan, ext)) in held) b.Key((ushort)vk, scan, ext, false);
+            b.Send();
+        }
+        if (mask) MaskHeld();
     }
 
     IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)

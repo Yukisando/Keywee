@@ -253,7 +253,7 @@ sealed class Pill : Control
     {
         var t = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         int dot = _dot != null || !KeyCap ? (int)(16 * Ui.S(this)) : 0;
-        return new Size(t.Width + Padding.Horizontal + dot, Math.Max(t.Height + 8, MinimumSize.Height));
+        return new Size(Math.Max(t.Width + Padding.Horizontal + dot, MinimumSize.Width), Math.Max(t.Height + 8, MinimumSize.Height));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -540,5 +540,99 @@ sealed class CreditBadge : Control
     {
         if (disposing) _heartFont?.Dispose();
         base.Dispose(disposing);
+    }
+}
+
+// Two or more tabs as a segmented control: the chosen one sits on a raised card-coloured segment.
+sealed class TabStrip : Control
+{
+    readonly List<string> _tabs = [];
+    int _selected, _hover = -1;
+    public event EventHandler? SelectedChanged;
+
+    public TabStrip()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        TabStop = true;
+        AutoSize = true;
+        Margin = Padding.Empty;
+        AccessibleRole = AccessibleRole.PageTabList;
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IList<string> Tabs => _tabs;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int Selected
+    {
+        get => _selected;
+        set
+        {
+            value = Math.Clamp(value, 0, Math.Max(0, _tabs.Count - 1));
+            if (value == _selected) return;
+            _selected = value;
+            Invalidate();
+            SelectedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public override Size GetPreferredSize(Size proposed)
+    {
+        float s = Ui.S(this);
+        int w = _tabs.Sum(t => TextRenderer.MeasureText(t, Theme.Subtitle).Width + (int)(28 * s)) + (int)(8 * s);
+        return new Size(w, (int)(36 * s));
+    }
+
+    RectangleF Segment(int i)
+    {
+        float s = Ui.S(this), x = 4 * s;
+        for (int j = 0; j < i; j++) x += TextRenderer.MeasureText(_tabs[j], Theme.Subtitle).Width + 28 * s;
+        float w = TextRenderer.MeasureText(_tabs[i], Theme.Subtitle).Width + 28 * s;
+        return new RectangleF(x, 4 * s, w, Height - 8 * s);
+    }
+
+    int HitTest(Point p)
+    {
+        for (int i = 0; i < _tabs.Count; i++) if (Segment(i).Contains(p)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != _hover) { _hover = h; Invalidate(); } base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = -1; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { int h = HitTest(e.Location); if (h >= 0) { Focus(); Selected = h; } base.OnMouseDown(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right || base.IsInputKey(k);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Left) Selected--;
+        else if (e.KeyCode == Keys.Right) Selected++;
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var p = Theme.Current;
+        var g = e.Graphics;
+        float s = Ui.S(this);
+        g.Clear(Ui.BackOf(this));
+        Ui.FillRounded(g, p.Control, p.ControlBorder, new RectangleF(0, 0, Width, Height), 6 * s);
+        for (int i = 0; i < _tabs.Count; i++)
+        {
+            var r = Segment(i);
+            bool sel = i == _selected;
+            if (sel) Ui.FillRounded(g, p.Card, p.CardBorder, r, 4 * s);
+            else if (i == _hover) Ui.FillRounded(g, p.ControlHover, null, r, 4 * s);
+            if (sel)
+            {
+                float bw = Math.Min(16 * s, r.Width - 8 * s);
+                Ui.FillRounded(g, p.Accent, null, new RectangleF(r.X + (r.Width - bw) / 2, r.Bottom - 3 * s, bw, 3 * s), 1.5f * s);
+            }
+            TextRenderer.DrawText(g, _tabs[i], Theme.Subtitle, Rectangle.Round(r), sel ? p.Text : p.TextSecondary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            if (sel && Focused && ShowFocusCues) Ui.FillRounded(g, Color.Transparent, p.Text, r, 4 * s, 2 * s);
+        }
     }
 }

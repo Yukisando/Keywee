@@ -131,9 +131,39 @@ static class Native
     // A key by virtual-key code alone (from the phone): the scan code and extended flag are looked up here.
     public static void InjectVk(ushort vk, bool up)
     {
-        bool extended = vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D
-            or 0xA3 or 0xA5 or 0x6F or 0x90;
-        InjectKey(vk, (ushort)MapVirtualKey(vk, 0), extended, up);
+        InjectKey(vk, ScanOf(vk), IsExtended(vk), up);
+    }
+
+    public static bool IsExtended(ushort vk) => vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E
+        or 0x5B or 0x5C or 0x5D or 0xA3 or 0xA5 or 0x6F or 0x90;
+
+    public static ushort ScanOf(ushort vk) => (ushort)MapVirtualKey(vk, 0);
+
+    // Several key events sent as one SendInput, so nothing typed in between can land in the middle (key remaps).
+    public sealed class InputBatch
+    {
+        readonly List<INPUT> _inputs = [];
+
+        public InputBatch Key(ushort vk, ushort scan, bool extended, bool up)
+        {
+            _inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0) | (up ? KEYEVENTF_KEYUP : 0) } } });
+            return this;
+        }
+
+        public InputBatch Vk(ushort vk, bool up) => Key(vk, ScanOf(vk), IsExtended(vk), up);
+
+        public InputBatch Text(string text)
+        {
+            foreach (var ch in text)
+                foreach (var up in new[] { false, true })
+                    _inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | (up ? KEYEVENTF_KEYUP : 0) } } });
+            return this;
+        }
+
+        public void Send()
+        {
+            if (_inputs.Count > 0) SendInput((uint)_inputs.Count, [.. _inputs], Marshal.SizeOf<INPUT>());
+        }
     }
 
     // Typed text (from the phone's keyboard), as Unicode key events so any character works whatever the layout.
