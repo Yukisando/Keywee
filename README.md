@@ -29,17 +29,19 @@ build it yourself (see below).
 
 1. Copy `Keywee.exe` to both PCs and run it on both. It lives in the tray.
 2. The first time, Windows Firewall asks about network access: allow it on **private** networks.
-   Keywee uses TCP port 24800 (the link) and UDP port 24801 (finding the other PC). If you
+   Keywee uses TCP ports 24800 (the link) and 24803 (pairing) and UDP port 24801 (finding the other PC). If you
    dismissed the prompt, allow `Keywee.exe` inbound on private networks in Windows Defender Firewall.
-3. **Pair the two PCs.** Settings opens by itself the first time. Under **Security**, press
-   **Generate** on one PC (or type a passphrase of your own, at least 8 characters), press
-   **Apply**, then enter the same passphrase on the other PC and press **Apply** there too.
-   Without a passphrase Keywee does not connect at all.
-4. On either PC, double-click the tray icon to open **Settings**. The other PC shows up under
-   **Other computers** within a few seconds: pick it and press **Connect**. You can
-   also type its IP address or computer name, or use the tray menu: **Connect to >**.
+3. **Pair the two PCs.** On the new PC, open **Settings** (double-click the tray icon). The other PC shows up under
+   **Computers** within a few seconds, marked *Not paired*: pick it and press **Pair**. Both screens show the same
+   6-digit code; check it and press **Pair** on the other PC. The new PC takes the other one's passphrase and connects.
+   Pair once; after that they find each other by themselves.
+4. Already paired? Pick the computer and press **Connect**, or use the tray menu: **Connect to >**.
    Connecting from one side is enough, and the choice is remembered for next time.
-5. When the icon turns green the two are connected, and Security shows **Encrypted (AES-256-GCM)**.
+5. When the icon turns green the two are connected and the computer is listed under **Connected**.
+
+Each PC makes its own random passphrase the first time; Pair is how two PCs come to share one without anyone typing it.
+To pair by hand instead (or with a PC on Keywee 2.3 or older), open **Advanced settings > Passphrase** on both PCs and
+enter the same passphrase there, then press **Apply**.
 
 Tray icon: grey = not connected, green = connected and controlling this PC,
 orange = this PC's keyboard and mouse go to the other PC, blue = the other PC is controlling this one.
@@ -72,17 +74,19 @@ orange = this PC's keyboard and mouse go to the other PC, blue = the other PC is
   and sent in one message; clicks, wheel and keys always go out after the movement before them.
   Higher is smoother but uses more Wi-Fi and CPU. It only matters on the PC you are controlling
   from, and it applies at once.
-- **Disconnect** in Settings drops the link and stops this PC accepting it until you press
-  **Connect** or restart Keywee.
+- **Disconnect** (next to the computer under **Connected**) drops the link and stops this PC accepting it until you
+  press **Turn on** or restart Keywee.
 - **Start with Windows** (tray menu, or Settings > General) starts Keywee when you sign in.
 
 ## Your phone (Android)
 
 1. Get `keywee.apk` from the [latest release](https://github.com/Yukisando/Keywee/releases/latest) on the phone
-   and open it (Android asks once to allow installing apps from your browser).
+   and open it (Android asks once to allow installing apps from your browser). Settings > Phones > **Get the Android
+   app** opens the app's page.
 2. On the PC, open Settings and press **Pair a phone** (under Phones). A QR code appears.
 3. In the app, tap **Add a computer** and scan it. Done: the phone connects whenever it is on the same Wi-Fi.
-   No camera? Choose **Type it** and enter the PC's address (Settings > This computer) and the passphrase.
+   No camera? Choose **Type it** and enter the PC's address (Settings > This computer) and the passphrase
+   (Settings > Advanced settings > Passphrase > Show).
    Pair each PC the same way; the phone keeps a link to all of them.
 
 On the phone:
@@ -159,7 +163,7 @@ user agent).
 example `Scroll`, `Pause`, `F12`). Both PCs must use the same `Port`. `MouseRateHz` is the mouse
 update rate (60 to 1000; a missing or invalid value means 200). `PassphraseProtected` is the
 shared passphrase encrypted with Windows DPAPI for your Windows user, so it can only be read by your
-account on this PC. Set it in Settings. If you write a plain `"Passphrase": "..."` into the file
+account on this PC. Keywee makes one the first time; Pair or Advanced settings change it. If you write a plain `"Passphrase": "..."` into the file
 instead, Keywee reads it once and replaces it with the protected form. `RunAsAdmin` is the
 administrator mode (`true` or `false`; anything else means `false`); change it in Settings so the
 restart and the startup task are handled. Restart Keywee after editing the file by hand.
@@ -171,6 +175,11 @@ restart and the startup task are handled. Restart Keywee after editing the file 
   prove they know it without sending it: the passphrase is stretched with PBKDF2-HMAC-SHA256
   (600,000 rounds), fresh session keys come from HKDF-SHA256 and random values from both sides, and
   each side checks the other's HMAC-SHA256 proof.
+- **Pairing two PCs (2.4):** Pair runs an ECDH (P-256) exchange on TCP 24803 with a commitment, and both PCs show a
+  6-digit code derived from it. Only when the code matches and you press Pair on the other PC does it send its
+  passphrase, encrypted with AES-256-GCM under the exchanged key. A machine in the middle would show different codes.
+  Discovery beacons carry an 8-byte hint derived from the key (as hard to reverse as the passphrase itself), so Settings
+  can tell paired computers apart.
 - **Encryption:** after that, everything on the link (keystrokes, mouse, clipboard, control
   messages) is encrypted and checked with AES-256-GCM. A frame that was changed, replayed, dropped
   or reordered ends the connection.

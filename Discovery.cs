@@ -7,14 +7,24 @@ using System.Text;
 namespace Keywee;
 
 // LAN discovery: every instance broadcasts a beacon every 2 s on UDP 24801 and lists the others seen in the last 8 s.
-// Beacon: "SHAREKM1|<instance id>|<tcp port>|<computer name>" in UTF-8.
+// Beacon: "SHAREKM1|<instance id>|<tcp port>|<computer name>" in UTF-8. Keywee 2.4+ also sends
+// "KEYWEE2|<instance id>|<tcp port>|<key hint>|<computer name>" (older versions ignore it): the key hint says whether
+// two PCs already share a passphrase, so Settings shows Connect or Pair (see Hint).
 sealed class Discovery
 {
     public const int DefaultPort = 24801;
-    const string Sig = "SHAREKM1";
+    const string Sig = "SHAREKM1", Sig2 = "KEYWEE2";
     static readonly TimeSpan Ttl = TimeSpan.FromSeconds(8);
 
-    public sealed record Peer(string Id, string Name, IPAddress Address, int TcpPort, DateTime Seen);
+    // KeyHint: null = an older Keywee that does not say, "" = no passphrase, else the hint of its passphrase.
+    public sealed record Peer(string Id, string Name, IPAddress Address, int TcpPort, DateTime Seen, string? KeyHint = null);
+
+    // This PC's key hint, sent in the next beacons ("" = no passphrase).
+    public volatile string KeyHint = "";
+
+    // 8 bytes of HKDF over the PBKDF2 master key: telling it apart costs as much as guessing the passphrase itself.
+    public static string Hint(byte[]? master) =>
+        master == null ? "" : Convert.ToHexString(LinkCrypto.Hkdf(master, [], "Keywee key hint v1"u8.ToArray(), 8));
 
     public string Id { get; } = Guid.NewGuid().ToString("N");
     readonly ConcurrentDictionary<string, Peer> _peers = new();
@@ -38,6 +48,22 @@ sealed class Discovery
         return true;
     }
 
+    public static byte[] Encode2(string id, string name, int tcpPort, string hint) =>
+        Encoding.UTF8.GetBytes($"{Sig2}|{id}|{tcpPort}|{hint}|{name}");
+
+    public static bool TryDecode2(ReadOnlySpan<byte> data, out string id, out string name, out int tcpPort, out string hint)
+    {
+        id = name = hint = "";
+        tcpPort = 0;
+        if (data.Length > 512) return false;
+        var parts = Encoding.UTF8.GetString(data).Split('|', 5);
+        if (parts.Length != 5 || parts[0] != Sig2 || parts[1].Length == 0 || !int.TryParse(parts[2], out tcpPort) || parts[3].Length > 32) return false;
+        id = parts[1];
+        hint = parts[3];
+        name = parts[4].Length > 64 ? parts[4][..64] : parts[4];
+        return true;
+    }
+
     // bind: null = all interfaces (the app); tests pass IPAddress.Loopback.
     public void Start(int tcpPort, int udpPort = DefaultPort, IPAddress? bind = null)
     {
@@ -56,9 +82,13 @@ sealed class Discovery
         var beacon = Encode(Id, Environment.MachineName, tcpPort);
         while (true)
         {
+            var beacon2 = Encode2(Id, Environment.MachineName, tcpPort, KeyHint);
             var targets = LocalAddresses().Select(a => Broadcast(a.Ip, a.Mask)).Append(IPAddress.Broadcast).Distinct();
             foreach (var t in targets)
+            {
                 try { await udp.SendAsync(beacon, new IPEndPoint(t, udpPort)); } catch { }
+                try { await udp.SendAsync(beacon2, new IPEndPoint(t, udpPort)); } catch { }
+            }
             await Task.Delay(2000);
         }
     }
@@ -70,8 +100,11 @@ sealed class Discovery
             try
             {
                 var r = await udp.ReceiveAsync();
-                if (TryDecode(r.Buffer, out var id, out var name, out var port) && id != Id)
-                    _peers[id] = new Peer(id, name, r.RemoteEndPoint.Address, port, DateTime.UtcNow);
+                if (TryDecode2(r.Buffer, out var id2, out var name2, out var port2, out var hint) && id2 != Id)
+                    _peers[id2] = new Peer(id2, name2, r.RemoteEndPoint.Address, port2, DateTime.UtcNow, hint);
+                else if (TryDecode(r.Buffer, out var id, out var name, out var port) && id != Id)
+                    _peers[id] = new Peer(id, name, r.RemoteEndPoint.Address, port, DateTime.UtcNow,
+                        _peers.TryGetValue(id, out var known) ? known.KeyHint : null);
             }
             catch (ObjectDisposedException) { return; }
             catch { await Task.Delay(500); } // e.g. ICMP port unreachable surfaced as ConnectionReset

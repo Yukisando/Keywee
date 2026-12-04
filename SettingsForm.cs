@@ -45,21 +45,30 @@ interface ISettingsHost
     IReadOnlyList<Remap> Remaps { get; }
     void SetRemaps(IReadOnlyList<Remap> remaps);
     void BeginRecordChord(Action<Chord?> done);
+    string KeyHint { get; }
+    Task CompletePairing(string address, string secret);
 }
 
 sealed class SettingsForm : Form
 {
-    public sealed record PeerItem(string Id, string Name, string Ip, bool Connected);
-
     const int CardWidth = 400, Inner = CardWidth - 32;
 
     readonly ISettingsHost _app;
-    readonly Pill _status = new(), _hotkey = new() { KeyCap = true }, _secStatus = new();
-    readonly Label _connHint, _rateValue, _secHint, _updateHint, _phoneList, _remapSummary;
-    readonly ModernButton _pairPhone, _pause, _connect, _connectAddress, _record, _copy, _show, _apply, _updateButton;
+    public sealed record PeerItem(string Id, string Name, string Ip, bool Connected, int Port = 24800, bool NotPaired = false);
+    record ConnRow(string Title, string Detail, Color Dot, string? Button, Action? Click);
+
+    const string AndroidAppUrl = "https://coldsnap.fr/en/projects/keywee-android/";
+
+    readonly Pill _hotkey = new() { KeyCap = true }, _secStatus = new();
+    readonly Label _rateValue, _secHint, _updateHint;
+    readonly ModernButton _pairPhone, _connect, _connectAddress, _record, _copy, _show, _apply, _updateButton;
     internal readonly TabStrip _deviceTabs = new() { AccessibleName = "Computers or phones" };
     readonly Card _computersCard = new(), _phonesCard = new();
-    readonly InfoIcon _deviceInfo = new();
+    readonly TableLayoutPanel _connList = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = Padding.Empty };
+    readonly TableLayoutPanel _securitySection = Column();
+    readonly TableLayoutPanel _right, _advRight;
+    string? _connSig;
+    string _shownPass;
     readonly InputBox _pass = new();
     readonly Card _security = new();
     readonly ToggleSwitch _admin = new() { AccessibleName = "Run as administrator" }, _startup = new() { AccessibleName = "Start with Windows" },
@@ -109,19 +118,17 @@ sealed class SettingsForm : Form
         _root.Controls.Add(header);
         _root.SetColumnSpan(header, 2);
 
-        // ---- left column: the link ----
+        // ---- left column: what is connected, then what can be ----
         var left = Column();
         left.Margin = new Padding(0, 0, 16, 0);
 
-        _pause = MakeButton("", false, (_, _) => { if (_app.Paused) _app.Resume(); else _app.Disconnect(); RefreshState(); });
+        // Connected: every computer and phone linked to this one right now, one row each.
         var conn = new Card();
-        _status.Font = Theme.Body;
-        _status.Anchor = AnchorStyles.Left;
-        conn.Controls.Add(_status, 0, 0);
-        conn.Controls.Add(_pause, 1, 0);
-        _connHint = Lbl("", Theme.Caption, true, Inner, new Padding(0, 8, 0, 0));
-        Span(conn, _connHint, 1);
-        Section(left, "Connection", conn, first: true);
+        _connList.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _connList.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _connList.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        Span(conn, _connList, 0);
+        Section(left, "Connected", conn, first: true);
 
         var me = new Card();
         var ips = _app.LocalIps;
@@ -135,18 +142,13 @@ sealed class SettingsForm : Form
         me.Controls.Add(_copy, 1, 0);
         Section(left, "This computer", me);
 
-        // Computers and phones share one place, as two tabs. Computers on the network show up by themselves;
-        // typing an address lives under Advanced.
-        var tabsRow = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 20, 0, 8), Anchor = AnchorStyles.Left };
-        tabsRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        tabsRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        // Adding a device: computers on the network show up by themselves (Connect, or Pair the first time);
+        // phones pair with a QR code. Typing an address lives under Advanced.
         _deviceTabs.Tabs.Add("Computers");
         _deviceTabs.Tabs.Add("Phones");
         _deviceTabs.Anchor = AnchorStyles.Left;
-        _deviceInfo.Anchor = AnchorStyles.Left;
-        tabsRow.Controls.Add(_deviceTabs, 0, 0);
-        tabsRow.Controls.Add(_deviceInfo, 1, 0);
-        left.Controls.Add(tabsRow);
+        _deviceTabs.Margin = new Padding(0, 20, 0, 8);
+        left.Controls.Add(_deviceTabs);
 
         _peers.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         _peers.Margin = new Padding(0, 0, 0, 8);
@@ -161,22 +163,25 @@ sealed class SettingsForm : Form
         AddCard(left, _computersCard);
 
         // Phones: the Keywee Android app. Pairing = scanning a QR code with this PC's address and the passphrase.
-        _phoneList = Lbl("", Theme.Body, false, Inner - 150, Padding.Empty);
-        _phoneList.Anchor = AnchorStyles.Left;
-        _pairPhone = MakeButton("Pair a p&hone", false, (_, _) => PairPhone());
-        _phonesCard.Controls.Add(_phoneList, 0, 0);
-        _phonesCard.Controls.Add(_pairPhone, 1, 0);
+        var phoneText = Lbl("Use your Android phone as a touchpad and keyboard for this computer, and share the clipboard with it.", Theme.Body, false, Inner, new Padding(0, 0, 0, 12));
+        Span(_phonesCard, phoneText, 0);
+        var getApp = new LinkLabel { Text = "Get the Android app", AutoSize = true, Font = Theme.Body, Margin = Padding.Empty, Anchor = AnchorStyles.Left, LinkBehavior = LinkBehavior.HoverUnderline, TabStop = true };
+        getApp.LinkClicked += (_, _) => Updater.OpenUrl(AndroidAppUrl);
+        _pairPhone = MakeButton("Pair a p&hone", true, (_, _) => PairPhone());
+        _phonesCard.Controls.Add(getApp, 0, 1);
+        _phonesCard.Controls.Add(_pairPhone, 1, 1);
         AddCard(left, _phonesCard);
         _deviceTabs.SelectedChanged += (_, _) => ShowDeviceTab();
         ShowDeviceTab();
 
-        // ---- right column: pairing and preferences ----
+        // ---- right column: preferences ----
         var right = Column();
 
-        // Security: the shared passphrase. Typed or generated here, applied with Apply (re-keys the link).
+        // The passphrase: made by Keywee and shared by Pair, so it lives under Advanced. It comes up here only
+        // while this PC has none (a saved one that could not be read). Typed or generated, applied with Apply.
         _pass.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         _pass.Box.UseSystemPasswordChar = true;
-        _pass.Box.Text = _app.Passphrase;
+        _pass.Box.Text = _shownPass = _app.Passphrase;
         _pass.Box.PlaceholderText = "Passphrase";
         _pass.Box.AccessibleName = "Shared passphrase";
         _pass.Box.TextChanged += (_, _) => { _applyError = null; RefreshState(); };
@@ -202,9 +207,10 @@ sealed class SettingsForm : Form
         Span(_security, _secStatus, 3);
         _secHint = Lbl("", Theme.Caption, true, Inner, new Padding(0, 8, 0, 0));
         Span(_security, _secHint, 4);
-        Section(right, "Security", _security, first: true,
-            info: "Use the same passphrase on both PCs. Generate makes a strong one, Copy puts it on the clipboard to paste on the other PC. Everything sent between the PCs is encrypted with it.");
-
+        Section(_securitySection, "Passphrase", _security, first: true,
+            info: "Everything sent between your computers and phones is encrypted with this passphrase. Keywee makes one for you, " +
+                  "and Pair gives it to the other computer. To pair by hand instead, type the same passphrase on both and press Apply.");
+        _right = right;
 
         // General: the few settings most people touch. Everything else waits under Advanced.
         var general = new Card();
@@ -230,17 +236,14 @@ sealed class SettingsForm : Form
         var remapRow = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = new Padding(0, 12, 0, 0), Anchor = AnchorStyles.Left | AnchorStyles.Right };
         remapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         remapRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var remapText = Column();
+        var remapText = Lbl("Key remaps", Theme.Body, false, 0, Padding.Empty);
         remapText.Anchor = AnchorStyles.Left;
-        remapText.Controls.Add(Labeled("Key remaps", "Make a shortcut type a character or another shortcut, for example Alt +\u2190 types <. Works in every app, and on the other PC while you control it.", Theme.Body, Padding.Empty));
-        _remapSummary = Lbl("", Theme.Caption, true, Inner - 130, Padding.Empty);
-        remapText.Controls.Add(_remapSummary);
         var editRemaps = MakeButton("&Edit...", false, (_, _) => EditRemaps());
         editRemaps.Anchor = AnchorStyles.Right;
         remapRow.Controls.Add(remapText, 0, 0);
         remapRow.Controls.Add(editRemaps, 1, 0);
         Span(general, remapRow, 5);
-        Section(right, "General", general);
+        Section(right, "General", general, first: true);
 
         var updates = new Card();
         var versionLabel = Lbl($"Version {_app.AppVersion}", Theme.Body, false, 0, Padding.Empty);
@@ -325,8 +328,11 @@ sealed class SettingsForm : Form
         reset.LinkClicked += (_, _) => _rate.Value = MotionPump.DefaultHz;
         perf.Controls.Add(rateHint, 0, 2);
         perf.Controls.Add(reset, 1, 2);
-        Section(advRight, "Performance", perf, first: true);
-        Section(advRight, "Updates", updates);
+        Section(advLeft, "Updates", updates);
+        _advRight = advRight;
+        Section(advRight, "Performance", perf);
+        right.Controls.Add(_securitySection);
+        PlaceSecurity();
 
         _advanced = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = Padding.Empty, Visible = false };
         _advanced.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -619,17 +625,41 @@ sealed class SettingsForm : Form
         bool phones = _deviceTabs.Selected == 1;
         _computersCard.Visible = !phones;
         _phonesCard.Visible = phones;
-        _deviceInfo.Info = phones
-            ? "The Keywee app turns an Android phone into a touchpad and keyboard for this PC, and shares the clipboard (text and pictures) both ways."
-            : "Pick a computer and press Connect (or double-click it). Connecting from either PC is enough, and it is remembered. Not listed? Advanced settings > Connect by address.";
-        _deviceInfo.AccessibleName = phones ? "More about Phones" : "More about Computers";
     }
 
+    void PlaceSecurity()
+    {
+        var target = _app.Passphrase.Length == 0 ? _right : _advRight;
+        if (_securitySection.Parent == target) return;
+        target.Controls.Add(_securitySection);
+        target.Controls.SetChildIndex(_securitySection, 0);
+        _security.Highlight = target == _right;
+        _security.Invalidate();
+    }
+
+    // Connect, or Pair when the two do not share a passphrase yet.
     void ConnectSelected()
     {
         if (_peers.List.SelectedItem is not PeerItem p) { _peers.List.Focus(); return; }
+        if (p.Connected) return;
+        if (NeedsPairing(p)) { PairWith(p.Ip, p.Name, p.Port); return; }
         _address.Box.Text = p.Ip;
         _app.ConnectTo(p.Ip);
+        RefreshState();
+    }
+
+    bool NeedsPairing(PeerItem p) =>
+        _app.Passphrase.Length == 0 || p.NotPaired || (p.Ip == _app.Peer && _app.Security == SecurityState.Mismatch);
+
+    async void PairWith(string address, string name, int port)
+    {
+        using (var d = PairDialog.Outgoing(name, address, port, _app.Phones.Count > 0))
+        {
+            if (d.ShowDialog(this) != DialogResult.OK || d.Secret is not { } secret) return;
+            await _app.CompletePairing(address, secret);
+        }
+        if (IsDisposed) return;
+        _address.Box.Text = address;
         RefreshState();
     }
 
@@ -650,60 +680,33 @@ sealed class SettingsForm : Form
     public void RefreshState()
     {
         if (IsDisposed) return;
-        var phoneList = _app.Phones;
-        _phoneList.Text = _app.Passphrase.Length == 0 ? "Set a passphrase first (Security)."
-            : phoneList.Count == 0 ? "No phone connected"
-            : string.Join(Environment.NewLine, phoneList.Select(ph => $"{ph.Name} ({ph.Address})"));
+        // A passphrase changed elsewhere (Pair) shows here, unless the box holds the user's own edit.
+        if (_app.Passphrase != _shownPass && Pairing.Normalize(_pass.Box.Text) == _shownPass) _pass.Box.Text = _app.Passphrase;
+        _shownPass = _app.Passphrase;
+        PlaceSecurity();
         _pairPhone.Enabled = _app.Passphrase.Length > 0;
-        var remaps = _app.Remaps;
-        _remapSummary.Text = remaps.Count == 0 ? "None yet"
-            : string.Join(Environment.NewLine, remaps.Take(3).Select(r => $"{r.From.Display()}  types  {r.OutputDisplay}")) + (remaps.Count > 3 ? $"{Environment.NewLine}and {remaps.Count - 3} more" : "");
         var key = TrayApp.KeyName(_app.Hotkey);
         if (!_recording) _hotkey.Text = key;
         var sec = _app.Security;
         var green = Color.FromArgb(0x2E, 0xA8, 0x4A);
-        string? problem = sec switch
-        {
-            SecurityState.NotPaired => "Not paired",
-            SecurityState.Applying => "Applying passphrase",
-            SecurityState.Mismatch => "Passphrase mismatch",
-            SecurityState.OldPeer or SecurityState.NewerPeer => "Update needed",
-            _ => null,
-        };
-        _status.Text = _app.Paused ? "Disconnected" : problem ?? (!_app.Connected ? "Not connected"
-            : _app.Forwarding ? "Controlling the other PC" : _app.RemoteControlling ? "Being controlled" : "Connected");
-        _status.Dot = sec is SecurityState.Mismatch or SecurityState.OldPeer or SecurityState.NewerPeer ? Color.DarkOrange
-            : _app.Paused || !_app.Connected ? Color.Gray
-            : _app.Forwarding ? Color.DarkOrange
-            : _app.RemoteControlling ? Color.DodgerBlue
-            : green;
 
         var (secText, secDot, secHint) = sec switch
         {
-            SecurityState.NotPaired => ("Not paired", Color.Gray, "Set the same passphrase on both PCs, then press Apply."),
+            SecurityState.NotPaired => ("No passphrase", Color.Gray, "Pair this computer with another one under Computers, or type the passphrase the other one uses and press Apply."),
             SecurityState.Applying => ("Applying...", Color.Gray, "Preparing the key."),
-            SecurityState.Encrypted => ("Encrypted (AES-256-GCM)", green, "Only PCs with this passphrase can connect."),
-            SecurityState.Mismatch => ("Passphrase mismatch", Color.DarkOrange, "Passphrase does not match (or the other PC is not Keywee)."),
-            SecurityState.OldPeer => ("Update needed", Color.DarkOrange, "The other PC runs an older Keywee. Update both PCs."),
-            SecurityState.NewerPeer => ("Update needed", Color.DarkOrange, "The other PC runs a newer Keywee. Update this PC."),
-            _ => ("Ready", Color.Gray, "Waiting for the other computer. It needs the same passphrase."),
+            SecurityState.Encrypted => ("Encrypted (AES-256-GCM)", green, "Only computers and phones with this passphrase can connect."),
+            SecurityState.Mismatch => ("Passphrase mismatch", Color.DarkOrange, "The other computer uses another passphrase. Select it under Computers and press Pair."),
+            SecurityState.OldPeer => ("Update needed", Color.DarkOrange, "The other computer runs an older Keywee. Update both."),
+            SecurityState.NewerPeer => ("Update needed", Color.DarkOrange, "The other computer runs a newer Keywee. Update this one."),
+            _ => ("Ready", Color.Gray, "Pair gives this passphrase to the other computer, or type it there by hand."),
         };
         bool dirty = Pairing.Normalize(_pass.Box.Text) != _app.Passphrase;
         _secStatus.Text = secText;
         _secStatus.Dot = secDot;
         _secHint.Text = _applyError ?? (dirty && !_applying ? (_pass.Box.Text.Length == 0 ? "Press Apply to remove the passphrase (this PC stops connecting)." : "Press Apply to use this passphrase.") : secHint);
         _apply.Enabled = dirty && !_applying;
-        if (_security.Highlight != (sec == SecurityState.NotPaired)) { _security.Highlight = sec == SecurityState.NotPaired; _security.Invalidate(); }
-        _pause.Text = _app.Paused ? "Co&nnect" : "&Disconnect";
-        _pause.Primary = _app.Paused;
-        _pause.Invalidate();
-        _connHint.Text = sec == SecurityState.NotPaired ? "Set a passphrase under Security to connect."
-            : problem != null && sec != SecurityState.Applying ? secHint
-            : _app.Paused ? "Disconnected. Press Connect to allow connections again."
-            : !_app.Connected ? "Waiting for the other computer. Pick it below, or start Keywee on it."
-            : _app.Forwarding ? $"Your keyboard and mouse control {_app.PeerLabel}. Press {key} to come back."
-            : _app.RemoteControlling ? $"{_app.PeerLabel} is controlling this PC. Press {key} here to give control back."
-            : $"Linked with {_app.PeerLabel}, encrypted. Press {key} to control it.";
+
+        RefreshConnected(sec, key, green);
         _rateValue.Text = $"{_rate.Value} Hz";
 
         bool pending = _app.RunAsAdmin && !_app.IsElevated;
@@ -738,9 +741,75 @@ sealed class SettingsForm : Form
         RefreshBadge();
 
         var current = _app.Connected ? _app.PeerEndpoint : null;
-        var items = _app.Peers.Select(p => new PeerItem(p.Id, p.Name, p.Address.ToString(), p.Address.ToString() == current)).ToList();
+        var myHint = _app.KeyHint;
+        var items = _app.Peers.Select(p => new PeerItem(p.Id, p.Name, p.Address.ToString(), p.Address.ToString() == current, p.TcpPort,
+            NotPaired: p.KeyHint != null && (p.KeyHint.Length == 0 || p.KeyHint != myHint))).ToList();
         _peers.SetItems(items, (_peers.List.SelectedItem as PeerItem)?.Id);
         var sel = _peers.List.SelectedItem as PeerItem;
+        var connectText = sel != null && !sel.Connected && NeedsPairing(sel) ? "&Pair..." : "&Connect";
+        if (_connect.Text != connectText) _connect.Text = connectText;
         _connect.Enabled = sel is { Connected: false };
+    }
+
+    // Connected: one row per computer or phone linked to this PC, with what it is doing.
+    void RefreshConnected(SecurityState sec, string key, Color green)
+    {
+        var rows = new List<ConnRow>();
+        string peer = _app.Peer.Trim();
+        string peerName = _app.Peers.FirstOrDefault(p => p.Address.ToString() == peer)?.Name ?? peer;
+        if (_app.Paused)
+            rows.Add(new("Connections are off", "This computer does not connect to the other one until you turn them back on.", Color.Gray, "Turn &on", _app.Resume));
+        else if (_app.Connected)
+            rows.Add(new(_app.PeerLabel,
+                _app.Forwarding ? $"Your keyboard and mouse control it. Press {key} to come back."
+                : _app.RemoteControlling ? $"It is controlling this computer. Press {key} here to give control back."
+                : $"Press {key} to control it.",
+                _app.Forwarding ? Color.DarkOrange : _app.RemoteControlling ? Color.DodgerBlue : green,
+                "&Disconnect", _app.Disconnect));
+        else if (sec == SecurityState.Mismatch && peer.Length > 0)
+            rows.Add(new(peerName, "Uses another passphrase. Pair the two to connect.", Color.DarkOrange, "&Pair...",
+                () => PairWith(peer, peerName, _app.PhonePort - PhoneHub.PortOffset)));
+        else if (sec is SecurityState.OldPeer or SecurityState.NewerPeer && peer.Length > 0)
+            rows.Add(new(peerName, sec == SecurityState.OldPeer ? "Runs an older Keywee. Update it to connect." : "Runs a newer Keywee. Update this one to connect.",
+                Color.DarkOrange, null, null));
+        else if (peer.Length > 0 && sec != SecurityState.NotPaired)
+            rows.Add(new(peerName, "Not connected. It connects by itself when Keywee runs on it.", Color.Gray, null, null));
+        foreach (var ph in _app.Phones)
+            rows.Add(new($"{ph.Name} ({ph.Address})", "Phone", green, null, null));
+
+        var sig = string.Join("\n", rows.Select(r => $"{r.Title}|{r.Detail}|{r.Dot.ToArgb()}|{r.Button}"));
+        if (sig == _connSig) return;
+        _connSig = sig;
+        _connList.SuspendLayout();
+        foreach (Control c in _connList.Controls.Cast<Control>().ToList()) c.Dispose();
+        _connList.Controls.Clear();
+        _connList.RowStyles.Clear();
+        if (rows.Count == 0)
+        {
+            var none = Lbl(sec == SecurityState.NotPaired ? "Nothing connected. Pair this computer with another one below."
+                : "Nothing connected yet. Pick a computer or pair a phone below.", Theme.Body, true, Inner, new Padding(0, 4, 0, 4));
+            _connList.Controls.Add(none, 0, 0);
+            _connList.SetColumnSpan(none, 2);
+        }
+        // Each device: its name in a pill (with the button beside it, if any), then a line on what it is doing.
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            int top = i == 0 ? 0 : 16;
+            var pill = new Pill { Text = r.Title, Dot = r.Dot, Font = Theme.Body, Anchor = AnchorStyles.Left, Margin = new Padding(0, top, 0, 0) };
+            _connList.Controls.Add(pill, 0, i * 2);
+            if (r.Button != null && r.Click is { } click)
+            {
+                var b = MakeButton(r.Button, false, (_, _) => { click(); RefreshState(); });
+                b.Anchor = AnchorStyles.Right;
+                b.Margin = new Padding(8, top, 0, 0);
+                _connList.Controls.Add(b, 1, i * 2);
+            }
+            var detail = Lbl(r.Detail, Theme.Caption, true, Inner, new Padding(2, 4, 0, 0));
+            _connList.Controls.Add(detail, 0, i * 2 + 1);
+            _connList.SetColumnSpan(detail, 2);
+        }
+        _connList.ResumeLayout();
+        PaintTree(_connList, Theme.Current.Card);
     }
 }

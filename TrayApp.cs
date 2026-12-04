@@ -118,6 +118,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     readonly Link _link = new();
     readonly PhoneHub _phones = new();
     readonly Discovery _discovery = new();
+    readonly PairService _pair = new();
     readonly NotifyIcon _icon;
     readonly ToolStripMenuItem _status, _switch, _connectTo, _autostart;
     readonly ClipWindow _clipWindow;
@@ -195,12 +196,23 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _discovery.Error += msg => _ui.Post(_ => ShowError(msg), null);
 
         bool unreadable = LoadPassphrase();
+        // 2.4: no passphrase to invent. A fresh PC makes its own; pairing (PairService) then gives one PC the other's.
+        if (_passphrase.Length == 0 && !unreadable)
+        {
+            _passphrase = Pairing.Generate();
+            _cfg.PassphraseProtected = Pairing.Protect(_passphrase);
+            _cfg.Save();
+        }
+        _pair.Ask = AskPair;
+        _pair.Secret = () => OnUi(async () => { if (_passphrase.Length == 0) await ApplyPassphrase(Pairing.Generate()); return _passphrase; });
+        _pair.Error += msg => _ui.Post(_ => ShowError(msg), null);
         UpdateUi();
         // KEYWEE_LISTEN (like KEYWEE_CONFIG): bind to one address only, e.g. 127.0.0.1 for local trials.
         var bind = System.Net.IPAddress.TryParse(Environment.GetEnvironmentVariable("KEYWEE_LISTEN"), out var ip) ? ip : null;
         _link.Start(_cfg.Port, _cfg.Peer, listenOn: bind);
         _discovery.Start(_cfg.Port, bind: bind);
         _phones.Start(_cfg.Port, bind);
+        _pair.Start(_cfg.Port, bind);
         if (_passphrase.Length > 0) _ = UseKey(_passphrase);
 
         var welcome = Welcome();
@@ -209,9 +221,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             Balloon("Keywee", "Could not install the keyboard/mouse hooks; switching will not work.", ToolTipIcon.Error);
         else if (_passphrase.Length == 0)
         {
-            Balloon("Set a passphrase to connect", unreadable
-                ? "The saved passphrase could not be read on this PC. Enter it again in Settings."
-                : "Enter the same passphrase on both PCs in Settings > Security.");
+            Balloon("Pair this computer again", "The saved passphrase could not be read on this PC. Open Settings to pair it again.");
             showSettings = true;
         }
         else if (_cfg.RunAsAdmin && !Elevation.IsElevated && !relaunched)
@@ -463,7 +473,44 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         _deriving = false;
         _link.SetKey(key);
         _phones.SetKey(key);
+        _discovery.KeyHint = Discovery.Hint(key);
         UpdateUi();
+    }
+
+    public string KeyHint => _discovery.KeyHint;
+
+    Task<T> OnUi<T>(Func<Task<T>> work)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ui.Post(async _ =>
+        {
+            try { tcs.TrySetResult(await work()); }
+            catch (Exception e) { tcs.TrySetException(e); }
+        }, null);
+        return tcs.Task;
+    }
+
+    // Another PC asks to pair (PairService): the user compares the code and says yes or no.
+    Task<bool> AskPair(string name, string ip, string code, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ui.Post(_ =>
+        {
+            var d = PairDialog.Incoming(name, ip, code);
+            var reg = ct.Register(() => _ui.Post(_ => { if (!d.IsDisposed) d.Close(); }, null));
+            d.FormClosed += (_, _) => { reg.Dispose(); tcs.TrySetResult(d.Accepted && !ct.IsCancellationRequested); d.Dispose(); };
+            d.Show();
+            d.Activate();
+        }, null);
+        return tcs.Task;
+    }
+
+    // After a successful pairing from Settings: take the other PC's passphrase and connect to it.
+    public async Task CompletePairing(string address, string secret)
+    {
+        if (Pairing.Normalize(secret) != _passphrase) await ApplyPassphrase(secret);
+        ConnectTo(address);
+        Balloon("Paired", "The two computers now share a passphrase and connect by themselves.");
     }
 
     public string Passphrase => _passphrase;
@@ -496,6 +543,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
             _deriving = false;
             _link.SetKey(null);
             _phones.SetKey(null);
+            _discovery.KeyHint = "";
             UpdateUi();
             return null;
         }

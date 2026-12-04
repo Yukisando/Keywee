@@ -4,7 +4,7 @@ namespace Keywee;
 
 // "Pair a phone": a QR code the Keywee Android app scans. It holds everything the phone needs to connect:
 // keywee://pair?v=1&n=<computer name>&h=<LAN IPs, comma separated>&port=<phone port>&p=<passphrase>
-// The passphrase is in it, so the window warns not to show it around (same secret as Settings > Security > Show).
+// The passphrase is in it, so the window warns not to show it around (same secret as Advanced settings > Passphrase > Show).
 sealed class PhonePairForm : Form
 {
     public static string Payload(string name, IEnumerable<string> ips, int port, string passphrase) =>
@@ -44,7 +44,7 @@ sealed class PhonePairForm : Form
         col.Controls.Add(new Label
         {
             Text = $"Or type it by hand in the app: {name} ({(ips.Count == 0 ? "no network" : string.Join(", ", ips))}), " +
-                   "and the passphrase from Settings > Security.\n\nThe code contains your passphrase: don't show it to anyone else.",
+                   "and the passphrase from Advanced settings > Passphrase.\n\nThe code contains your passphrase: don't show it to anyone else.",
             AutoSize = true, MaximumSize = new Size(320, 0), Font = Theme.Caption, ForeColor = p.TextSecondary,
         });
         Controls.Add(col);

@@ -436,12 +436,12 @@ sealed class PeerList : Panel
         int nameW = TextRenderer.MeasureText(g, item.Name, Theme.Body, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
         var ip = new Rectangle(x + nameW + (int)(8 * s), e.Bounds.Y, e.Bounds.Width, e.Bounds.Height);
         TextRenderer.DrawText(g, item.Ip, Theme.Caption, ip, p.TextSecondary, back, flags);
-        if (item.Connected)
+        if (item.Connected || item.NotPaired)
         {
-            var tag = "Connected";
+            var tag = item.Connected ? "Connected" : "Not paired";
             int w = TextRenderer.MeasureText(tag, Theme.Caption).Width;
             var tr = new Rectangle((int)(r.Right - w - 12 * s), e.Bounds.Y, w + 4, e.Bounds.Height);
-            TextRenderer.DrawText(g, tag, Theme.Caption, tr, p.Accent, back, flags);
+            TextRenderer.DrawText(g, tag, Theme.Caption, tr, item.Connected ? p.Accent : p.TextSecondary, back, flags);
         }
     }
 
