@@ -36,6 +36,9 @@ class KeyweeKeyboard : InputMethodService() {
     private var pendingSpace = false
     private var lastGlide: String? = null
 
+    /** A shortcut being written (after + in the shortcuts panel): the keys type here instead of into the app. */
+    var draft: StringBuilder? = null; private set
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { sendCopy() }
     private val hubListener: () -> Unit = { view?.postInvalidate() }
 
@@ -67,7 +70,7 @@ class KeyweeKeyboard : InputMethodService() {
         val kb = KeyboardView(this, this)
         val sp = ShortcutPanel(this,
             onPick = { s -> Shortcuts.used(this, s); type(s); hideShortcuts() },
-            onAdd = { hideShortcuts(); AddShortcutActivity.open(this) },
+            onAdd = { hideShortcuts(); startDraft() },
             onClose = { hideShortcuts() })
         view = kb
         panel = sp
@@ -86,6 +89,7 @@ class KeyweeKeyboard : InputMethodService() {
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         view?.start(if (numeric) 1 else 0, enterLabel(info))
         panel?.visibility = View.GONE
+        draft = null
         pendingSpace = false
         lastGlide = null
         autoCap()
@@ -105,6 +109,7 @@ class KeyweeKeyboard : InputMethodService() {
     override fun onEvaluateFullscreenMode() = false
 
     private fun autoCap() {
+        if (draft != null) { view?.autoCap(false); return } // e-mail addresses: no capital to start
         val ic = currentInputConnection ?: return
         val type = currentInputEditorInfo?.inputType ?: 0
         view?.autoCap(type != 0 && ic.getCursorCapsMode(type) != 0)
@@ -130,6 +135,7 @@ class KeyweeKeyboard : InputMethodService() {
     // ---- what the keys do ----
 
     fun type(s: String) {
+        draft?.let { it.append(s); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
         // a letter right after a glided word starts a new word; punctuation sticks to it
         val text = if (pendingSpace && s.firstOrNull()?.isLetterOrDigit() == true) " $s" else s
@@ -141,6 +147,7 @@ class KeyweeKeyboard : InputMethodService() {
 
     /** Space; a quick second space after a word becomes ". " like other phone keyboards. */
     fun space() {
+        draft?.let { it.append(' '); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
         pendingSpace = false
         lastGlide = null
@@ -159,6 +166,7 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     fun backspace() {
+        draft?.let { if (it.isNotEmpty()) it.deleteCharAt(it.length - 1); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
         val glided = lastGlide
         pendingSpace = false
@@ -174,9 +182,10 @@ class KeyweeKeyboard : InputMethodService() {
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) // a key event works in every field, emoji pairs included
     }
 
-    fun moveCursor(dir: Int) = sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+    fun moveCursor(dir: Int) = if (draft != null) Unit else sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
 
     fun enter() {
+        if (draft != null) { saveDraft(); return }
         pendingSpace = false
         lastGlide = null
         val a = action(currentInputEditorInfo)
@@ -186,11 +195,23 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     /** A finished glide: decode it off the main thread, type the best word, offer the others. */
-    fun glide(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, case: (String) -> String) = thread(isDaemon = true) {
-        val words = decoder.decode(trace, centers, keyW).map(case)
+    fun glide(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, case: (String) -> String) {
+        // which language you are writing in, from the words before the cursor (French "d'un" beats English "fun")
+        val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()
+        thread(isDaemon = true) { glideDecode(trace, centers, keyW, case, before) }
+    }
+
+    private fun glideDecode(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, case: (String) -> String, before: String) {
+        val words = decoder.decode(trace, centers, keyW, decoder.frenchWeight(before)).map(case)
         main.post {
             if (words.isEmpty()) {
                 if (!decoder.ready) Toast.makeText(this, "Glide typing is still loading its words", Toast.LENGTH_SHORT).show()
+                return@post
+            }
+            draft?.let { d ->
+                if (d.isNotEmpty() && !d.endsWith(" ")) d.append(' ')
+                d.append(words[0])
+                view?.invalidate()
                 return@post
             }
             val ic = currentInputConnection ?: return@post
@@ -217,6 +238,37 @@ class KeyweeKeyboard : InputMethodService() {
 
     fun showShortcuts() { panel?.open() }
     private fun hideShortcuts() { panel?.close() }
+
+    // ---- writing a new shortcut right in the keyboard ----
+
+    private fun startDraft() {
+        draft = StringBuilder()
+        view?.showAlts(emptyList())
+        autoCap()
+        view?.invalidate()
+    }
+
+    /** Your last copy, offered to fill the new shortcut in one tap (text only, not a password). */
+    val draftSuggestion: String?
+        get() = Hub.recentClips.firstOrNull { it.item.text != null && !it.item.sensitive }?.item?.text
+            ?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 && Shortcuts.list(this).none { s -> s == it } }
+
+    fun fillDraft(s: String) { draft?.let { it.setLength(0); it.append(s); view?.invalidate() } }
+
+    fun saveDraft() {
+        val text = draft?.toString()?.trim() ?: return
+        draft = null
+        if (text.isNotEmpty()) Shortcuts.add(this, text)
+        autoCap()
+        view?.invalidate()
+        showShortcuts() // back to the list, the new one on top
+    }
+
+    fun cancelDraft() {
+        draft = null
+        autoCap()
+        view?.invalidate()
+    }
 
     /** A recent copy tapped in the top row. */
     fun paste(entry: Hub.Recent) {

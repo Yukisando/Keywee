@@ -76,13 +76,6 @@
             android:foregroundServiceType="connectedDevice" />
 
         <!-- The Keywee keyboard: as the selected keyboard it may read copies in the background and send them to the PCs. -->
-        <activity
-            android:name=".AddShortcutActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity="fr.coldsnap.keywee.shortcut"
-            android:windowSoftInputMode="stateAlwaysVisible|adjustResize"
-            android:theme="@style/Invisible" />
 
         <service
             android:name=".KeyweeKeyboard"

@@ -71,6 +71,11 @@ class PcStore(context: Context) {
         get() = prefs.getFloat("speed", 1.6f).toDouble()
         set(v) = prefs.edit().putFloat("speed", v.toFloat()).apply()
 
+    /** Strength of the Keywee keyboard's key buzz, 0 (off) to 1. Read by KeyboardView each time it opens. */
+    var keyVibration: Double
+        get() = prefs.getFloat("keyVibration", 0.35f).toDouble()
+        set(v) = prefs.edit().putFloat("keyVibration", v.toFloat()).apply()
+
     var naturalScroll: Boolean
         get() = prefs.getBoolean("natural", true)
         set(v) = prefs.edit().putBoolean("natural", v).apply()

@@ -90,7 +90,7 @@ class SettingsSheet extends StatelessWidget {
         Text(
           switch (state.keyboard) {
             'active' => 'In use: everything you copy on the phone goes to your PCs by itself. Its top row holds your '
-                'last copies, one tap to paste. The globe key goes back to your other keyboard.',
+                'last copies, one tap to paste. Hold the space bar for your shortcuts.',
             'on' => 'Turned on, but another keyboard is in use. Choose Keywee to send your copies to the PCs by itself.',
             _ => 'Android only lets the keyboard in use read what you copy in the background. With the Keywee keyboard '
                 '(Swiss French QWERTZ), every phone copy goes to your PCs by itself. Turn it on in Android settings, '
@@ -98,6 +98,16 @@ class SettingsSheet extends StatelessWidget {
           },
           style: caption,
         ),
+        if (state.keyboard != 'off') ...[
+          const SizedBox(height: 12),
+          Text('Key vibration', style: const TextStyle(fontWeight: FontWeight.w600)),
+          Slider(
+            value: state.keyVibration.clamp(0, 1),
+            divisions: 20,
+            label: state.keyVibration < 0.01 ? 'Off' : '${(state.keyVibration * 100).round()}%',
+            onChanged: (v) => Core.settings(keyVibration: v),
+          ),
+        ],
         if (state.keyboard != 'active') ...[
           const SizedBox(height: 10),
           Align(

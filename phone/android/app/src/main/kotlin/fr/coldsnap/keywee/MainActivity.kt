@@ -120,6 +120,7 @@ class MainActivity : FlutterActivity() {
                     call.argument<Double>("speed")?.let { Hub.store.pointerSpeed = it }
                     call.argument<Boolean>("natural")?.let { Hub.store.naturalScroll = it }
                     call.argument<Boolean>("boot")?.let { Hub.store.startOnBoot = it }
+                    call.argument<Double>("keyVibration")?.let { Hub.store.keyVibration = it }
                     Hub.changed()
                     result.success(null)
                 }

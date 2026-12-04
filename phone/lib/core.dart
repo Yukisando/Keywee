@@ -39,8 +39,8 @@ class Core {
   static Future<String?> pairQr(String payload) => _m.invokeMethod<String>('pairQr', {'payload': payload});
   static Future<String?> pairManual(String name, String host, String passphrase, {int? port}) =>
       _m.invokeMethod<String>('pairManual', {'name': name, 'host': host, 'passphrase': passphrase, 'port': port});
-  static void settings({double? speed, bool? natural, bool? boot}) =>
-      _m.invokeMethod('settings', {'speed': speed, 'natural': natural, 'boot': boot});
+  static void settings({double? speed, bool? natural, bool? boot, double? keyVibration}) =>
+      _m.invokeMethod('settings', {'speed': speed, 'natural': natural, 'boot': boot, 'keyVibration': keyVibration});
   static void shortcutAdd(String text) => _m.invokeMethod('shortcutAdd', {'text': text});
   static void shortcutRemove(String text) => _m.invokeMethod('shortcutRemove', {'text': text});
   static void keyboard({required bool pick}) => _m.invokeMethod('keyboard', {'pick': pick});
@@ -89,13 +89,14 @@ class AppState {
   final List<PcInfo> pcs;
   final List<FoundPc> found;
   final String? clip;
-  final double speed;
+  final double speed, keyVibration;
   final bool natural, boot;
   final UpdateInfo update;
   final String keyboard; // off: not turned on in Android settings, on: turned on but another is in use, active
   final List<String> shortcuts;
 
-  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard, this.shortcuts);
+  AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard, this.shortcuts,
+      [this.keyVibration = 0.35]);
 
   static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off', const []);
 
@@ -117,6 +118,7 @@ class AppState {
           u['latest'] as String?),
       (j['keyboard'] ?? 'off') as String,
       [for (final s in (j['shortcuts'] as List? ?? const [])) s as String],
+      ((j['keyVibration'] ?? 0.35) as num).toDouble(),
     );
   }
 }

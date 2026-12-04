@@ -2,7 +2,9 @@ package fr.coldsnap.keywee
 
 import android.content.Context
 import android.graphics.PointF
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
 
 /**
  * Glide typing: finds the words whose path over the keys looks like the finger's trace. French and English words
@@ -11,10 +13,18 @@ import kotlin.math.hypot
  * wins, nudged by how common the word is.
  */
 class GlideDecoder(context: Context) {
-    private class Word(val text: String, val keys: String, val freq: Float)
+    /** [fr] and [en]: how common the word is in each language (natural-log scale, 0 = not used there). */
+    private class Word(val text: String, val keys: String, val fr: Float, val en: Float) {
+        /** How common for someone writing French with weight [lambda] (and English with the rest). */
+        fun freq(lambda: Float): Float {
+            val p = (if (fr > 0) lambda * exp(fr.toDouble()) else 0.0) + (if (en > 0) (1 - lambda) * exp(en.toDouble()) else 0.0)
+            return if (p > 0) ln(p).toFloat() else 0f
+        }
+    }
 
-    // words by (first key, last key) of their key path
+    // words by (first key, last key) of their key path, and by spelling (to tell which language you are writing)
     private val buckets = HashMap<Int, MutableList<Word>>()
+    private val byText = HashMap<String, Word>()
     @Volatile var ready = false; private set
 
     init {
@@ -23,13 +33,13 @@ class GlideDecoder(context: Context) {
                 context.assets.open("words.txt").bufferedReader().useLines { lines ->
                     for (line in lines) {
                         if (line.startsWith("#")) continue
-                        val sp = line.lastIndexOf(' ')
-                        if (sp <= 0) continue
-                        val w = line.substring(0, sp)
-                        val keys = keysOf(w)
-                        if (keys.length < 2) continue
-                        val score = line.substring(sp + 1).toFloatOrNull() ?: continue
-                        buckets.getOrPut(bucket(keys.first(), keys.last())) { ArrayList() }.add(Word(w, keys, score / 10f))
+                        val parts = line.split(' ')
+                        if (parts.size != 3) continue
+                        val w = parts[0]
+                        val word = Word(w, keysOf(w), (parts[1].toFloatOrNull() ?: 0f) / 10f, (parts[2].toFloatOrNull() ?: 0f) / 10f)
+                        byText[w] = word
+                        if (word.keys.length < 2) continue
+                        buckets.getOrPut(bucket(word.keys.first(), word.keys.last())) { ArrayList() }.add(word)
                     }
                 }
                 ready = true
@@ -52,7 +62,7 @@ class GlideDecoder(context: Context) {
                 val k = when (ch) {
                     'à', 'â', 'ä', 'á' -> "a"; 'é', 'è', 'ê', 'ë' -> "e"; 'î', 'ï', 'í', 'ì' -> "i"
                     'ô', 'ö', 'ó', 'ò' -> "o"; 'ù', 'û', 'ü', 'ú' -> "u"; 'ç' -> "c"; 'ÿ' -> "y"; 'ñ' -> "n"
-                    'æ' -> "ae"; 'œ' -> "oe"; 'ß' -> "ss"
+                    'æ' -> "ae"; 'œ' -> "oe"; 'ß' -> "ss"; '\'' -> ""   // d'un is glided d-u-n
                     else -> if (ch in 'a'..'z') ch.toString() else return ""
                 }
                 for (c in k) if (sb.isEmpty() || sb.last() != c) sb.append(c)
@@ -100,7 +110,25 @@ class GlideDecoder(context: Context) {
      * [trace] in pixels, [centers] each letter key's centre in pixels, [keyW] a key's width. Returns the best words,
      * most likely first (empty if nothing fits).
      */
-    fun decode(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float): List<String> {
+    /**
+     * How French the text just before the cursor is, from 0 (English) to 1 (French): its last words vote by how much
+     * more common each is in one language, the latest counting most. With nothing to go on, French leads a little.
+     */
+    fun frenchWeight(before: String): Float {
+        if (!ready) return 0.6f
+        val words = Regex("[\\p{L}']+").findAll(before.lowercase()).map { it.value.trim('\'') }.toList().takeLast(10)
+        var odds = 0.4f
+        var weight = 1f
+        for (w in words.asReversed()) {
+            val word = byText[w] ?: continue
+            val lean = ((if (word.fr > 0) word.fr else 0f) - (if (word.en > 0) word.en else 0f)).coerceIn(-3f, 3f)
+            odds += lean * weight
+            weight *= 0.7f
+        }
+        return (1f / (1f + exp(-odds.toDouble())).toFloat()).coerceIn(0.06f, 0.94f)
+    }
+
+    fun decode(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, french: Float = 0.6f): List<String> {
         if (!ready || trace.size < 2) return emptyList()
         val g = trace.map { PointF(it.x / keyW, it.y / keyW) }
         val c = centers.mapValues { PointF(it.value.x / keyW, it.value.y / keyW) }
@@ -116,14 +144,14 @@ class GlideDecoder(context: Context) {
         for (f in firsts) for (l in lasts) {
             val list = buckets[bucket(f, l)] ?: continue
             for (w in list) {
-                val s = score(w, gs, gLen, c) ?: continue
+                val s = score(w, gs, gLen, c, french) ?: continue
                 scored += w.text to s
             }
         }
         return scored.sortedByDescending { it.second }.map { it.first }.distinct().take(4)
     }
 
-    private fun score(w: Word, gs: List<PointF>, gLen: Float, c: Map<Char, PointF>): Float? {
+    private fun score(w: Word, gs: List<PointF>, gLen: Float, c: Map<Char, PointF>, french: Float): Float? {
         val tpl = ArrayList<PointF>(w.keys.length)
         for (ch in w.keys) tpl += c[ch] ?: return null
         val tLen = length(tpl)
@@ -149,6 +177,6 @@ class GlideDecoder(context: Context) {
         for (i in 0 until N) loc += hypot(gs[i].x - ts[i].x, gs[i].y - ts[i].y)
         loc /= N
         val cost = 0.6f * loc + 0.4f * (miss / tpl.size)
-        return -(cost * cost) / (2 * SIGMA * SIGMA) + FREQ * w.freq
+        return -(cost * cost) / (2 * SIGMA * SIGMA) + FREQ * w.freq(french)
     }
 }

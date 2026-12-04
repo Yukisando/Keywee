@@ -212,7 +212,8 @@ object Hub {
             unpaired.put(JSONObject().put("name", it.name).put("address", it.address).put("port", it.pcPort + Protocol.PHONE_PORT_OFFSET))
         }
         return JSONObject().put("pcs", arr).put("found", unpaired).put("clip", lastClipNote ?: JSONObject.NULL)
-            .put("speed", store.pointerSpeed).put("natural", store.naturalScroll).put("boot", store.startOnBoot).toString()
+            .put("speed", store.pointerSpeed).put("natural", store.naturalScroll).put("boot", store.startOnBoot)
+            .put("keyVibration", store.keyVibration).toString()
     }
 
     fun summary(): String {

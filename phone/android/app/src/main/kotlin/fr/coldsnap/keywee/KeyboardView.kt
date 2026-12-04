@@ -93,6 +93,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private val padY = 5 * dp
     private val radius = 8 * dp
     private var navInset = 0
+    private val lift = 8 * dp // a little air between the bottom row and the gesture bar
 
     private val font: Typeface = try {
         Typeface.createFromAsset(context.assets, "flutter_assets/assets/fonts/Cooldown-SemiBold.ttf")
@@ -117,15 +118,20 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
 
-    // ---- haptics: a light tick, softer than the system keyboard click ----
+    // ---- haptics: a short buzz, its strength set in Keywee's Settings (Key vibration) ----
     private val vibrator: Vibrator? = context.getSystemService(Vibrator::class.java)
-    private val tick: VibrationEffect? = when {
-        vibrator == null || !vibrator.hasVibrator() -> null
-        Build.VERSION.SDK_INT >= 30 && vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK) ->
-            VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.45f).compose()
-        Build.VERSION.SDK_INT >= 29 -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
-        else -> VibrationEffect.createOneShot(6, 40)
+    private var tick: VibrationEffect? = null
+    private fun loadHaptic() {
+        val level = context.getSharedPreferences("keywee", Context.MODE_PRIVATE).getFloat("keyVibration", 0.35f)
+        val v = vibrator
+        tick = when {
+            v == null || !v.hasVibrator() || level <= 0.01f -> null
+            v.hasAmplitudeControl() -> VibrationEffect.createOneShot(14, (level * 255).toInt().coerceIn(1, 255))
+            Build.VERSION.SDK_INT >= 29 -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            else -> VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE)
+        }
     }
+    init { loadHaptic() }
     private fun haptic() { try { tick?.let { vibrator?.vibrate(it) } } catch (_: Exception) {} }
 
     // ---- touch state ----
@@ -152,12 +158,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private var trailEnd = 0L
 
     // top row: recent copies, or the alternatives right after a glide
-    private class Chip(val entry: Hub.Recent?, val alt: String?, val rect: RectF)
+    private class Chip(val entry: Hub.Recent?, val alt: String?, val rect: RectF, val action: String? = null)
     private val chips = mutableListOf<Chip>()
     private var chipDown: Chip? = null
     private var alts: List<String> = emptyList()
 
     fun start(startPage: Int, enter: String) {
+        loadHaptic() // the strength may have changed in Settings
         page = startPage
         enterLabel = enter
         if (shift != Shift.LOCK) shift = Shift.OFF
@@ -176,15 +183,21 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     fun showAlts(list: List<String>) { alts = list; invalidate() }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-        else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+        // the larger of the navigation bar and the zone where a swipe-up goes home: touches there are the system's
+        val bottom = if (Build.VERSION.SDK_INT >= 30) maxOf(
+            insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+            insets.getInsets(WindowInsets.Type.tappableElement()).bottom,
+            insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom)
+        else @Suppress("DEPRECATION") maxOf(insets.systemWindowInsetBottom,
+            if (Build.VERSION.SDK_INT >= 29) insets.mandatorySystemGestureInsets.bottom else 0)
+        android.util.Log.i("KeyweeInsets", "bottom=$bottom dp=$dp")
         if (bottom != navInset) { navInset = bottom; requestLayout() }
         return insets
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (stripH + rowH * 4 + 8 * dp).toInt() + navInset)
+        setMeasuredDimension(w, (stripH + rowH * 4 + 8 * dp + lift).toInt() + navInset)
     }
 
     /** Height of the key area (where the shortcuts panel goes). */
@@ -268,7 +281,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private fun box(k: Key) = RectF(k.rect.left + padX, k.rect.top + padY, k.rect.right - padX, k.rect.bottom - padY)
 
     private fun label(k: Key) = when (k.t) {
-        T.ENTER -> enterLabel
+        T.ENTER -> if (ime.draft != null) "Add" else enterLabel
         T.SHIFT -> when (shift) { Shift.OFF -> "⇧"; Shift.ONCE -> "⬆"; Shift.LOCK -> "⇪" }
         T.CHAR -> if (shift != Shift.OFF && page == 0) k.text.uppercase() else k.text
         else -> k.text
@@ -322,6 +335,60 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         var x = 8 * dp
         val right = width - 30 * dp
         text.textSize = 14 * dp
+        val draft = ime.draft
+        if (draft != null) {
+            // writing a new shortcut: a field with what you type, then Cancel and Add
+            val bw = 64 * dp
+            val add = RectF(width - 8 * dp - bw, top, width - 8 * dp, top + h)
+            val cancel = RectF(add.left - 6 * dp - h, top, add.left - 6 * dp, top + h)
+            val field = RectF(x, top, cancel.left - 6 * dp, top + h)
+            fill.color = keyBg
+            canvas.drawRoundRect(field, h / 2, h / 2, fill)
+            text.textAlign = Paint.Align.LEFT
+            val suggestion = if (draft.isEmpty()) ime.draftSuggestion else null
+            if (suggestion != null) {
+                val chip = RectF(field.left + 4 * dp, field.top + 4 * dp, field.right - 4 * dp, field.bottom - 4 * dp)
+                fill.color = if (chipDown?.action == "fill") pressedBg else faded(yellow, 0x55)
+                canvas.drawRoundRect(chip, chip.height() / 2, chip.height() / 2, fill)
+                text.color = ink
+                text.textSize = 13 * dp
+                var shown = "Use your copy: " + suggestion.replace('\n', ' ')
+                val room = chip.width() - 20 * dp
+                if (text.measureText(shown) > room) {
+                    while (shown.length > 4 && text.measureText("$shown…") > room) shown = shown.dropLast(1)
+                    shown += "…"
+                }
+                canvas.drawText(shown, chip.left + 10 * dp, chip.centerY() - (text.descent() + text.ascent()) / 2, text)
+                chips += Chip(null, null, chip, "fill")
+            } else {
+                text.textSize = 15 * dp
+                val avail = field.width() - 28 * dp
+                var shown = draft.toString().replace('\n', ' ')
+                while (shown.isNotEmpty() && text.measureText(shown) > avail) shown = shown.drop(1)
+                text.color = if (draft.isEmpty()) faded(ink, 0x80) else ink
+                val tx = field.left + 14 * dp
+                val ty = field.centerY() - (text.descent() + text.ascent()) / 2
+                canvas.drawText(if (draft.isEmpty()) "New shortcut" else shown, tx, ty, text)
+                // caret
+                val cx = if (draft.isEmpty()) tx else tx + text.measureText(shown) + 2 * dp
+                fill.color = if (dark) yellow else brown
+                canvas.drawRect(cx, field.top + 9 * dp, cx + 2 * dp, field.bottom - 9 * dp, fill)
+            }
+            text.textAlign = Paint.Align.CENTER
+            fill.color = if (chipDown?.action == "cancel") pressedBg else modBg
+            canvas.drawRoundRect(cancel, h / 2, h / 2, fill)
+            text.color = ink
+            text.textSize = 20 * dp
+            canvas.drawText("×", cancel.centerX(), cancel.centerY() - (text.descent() + text.ascent()) / 2, text)
+            fill.color = if (chipDown?.action == "save") pressedBg else yellow
+            canvas.drawRoundRect(add, h / 2, h / 2, fill)
+            text.color = navy
+            text.textSize = 15 * dp
+            canvas.drawText("Add", add.centerX(), add.centerY() - (text.descent() + text.ascent()) / 2, text)
+            chips += Chip(null, null, cancel, "cancel")
+            chips += Chip(null, null, add, "save")
+            return
+        }
         if (alts.isNotEmpty()) {
             // after a glide: the word typed and the next best guesses, tap one to swap
             val w = (right - x - 6 * dp * (alts.size - 1)) / alts.size
@@ -434,7 +501,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 chipDown?.let { c ->
                     if (c.rect.contains(e.getX(i), e.getY(i))) {
                         haptic()
-                        if (c.alt != null) { ime.swapGlide(c.alt); alts = emptyList() } else c.entry?.let { ime.paste(it) }
+                        when {
+                            c.action == "fill" -> ime.draftSuggestion?.let { ime.fillDraft(it) }
+                            c.action == "cancel" -> ime.cancelDraft()
+                            c.action == "save" -> ime.saveDraft()
+                            c.alt != null -> { ime.swapGlide(c.alt); alts = emptyList() }
+                            else -> c.entry?.let { ime.paste(it) }
+                        }
                     }
                     chipDown = null
                     invalidate()
