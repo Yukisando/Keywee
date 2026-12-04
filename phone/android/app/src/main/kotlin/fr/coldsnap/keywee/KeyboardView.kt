@@ -459,8 +459,21 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             text.textAlign = Paint.Align.LEFT
             text.textSize = 15 * dp
             text.color = if (ime.heard.isEmpty()) faded(ink, 0x88) else ink
+            // FR / EN: tap to listen in the other language
+            val lw = 42 * dp
+            val lr = RectF(right - lw - 2 * dp, top, right - 2 * dp, top + h)
+            fill.color = if (chipDown?.action == "lang") pressedBg else keyBg
+            canvas.drawRoundRect(lr, h / 2, h / 2, fill)
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 13 * dp
+            text.color = ink
+            canvas.drawText(if (ime.dictLang.startsWith("fr")) "FR" else "EN", lr.centerX(), lr.centerY() - (text.descent() + text.ascent()) / 2, text)
+            chips += Chip(null, null, lr, "lang")
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 15 * dp
+            text.color = if (ime.heard.isEmpty()) faded(ink, 0x88) else ink
             var shown = ime.heard.ifEmpty { "Listening… tap the mic to stop" }
-            while (shown.isNotEmpty() && text.measureText(shown) > right - x) shown = shown.drop(1)
+            while (shown.isNotEmpty() && text.measureText(shown) > lr.left - 6 * dp - x) shown = shown.drop(1)
             canvas.drawText(shown, x + 4 * dp, top + h / 2 + 5 * dp, text)
             text.textAlign = Paint.Align.CENTER
             fill.color = if (Hub.connectedCount() > 0) green else 0xFF8A8A9A.toInt()
@@ -656,6 +669,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                         haptic()
                         when {
                             c.action == "mic" -> ime.toggleDictation()
+                            c.action == "lang" -> ime.switchDictationLanguage()
                             c.action == "fill" -> ime.draftSuggestion?.let { ime.fillDraft(it) }
                             c.action == "cancel" -> ime.cancelDraft()
                             c.action == "save" -> ime.saveDraft()

@@ -166,9 +166,23 @@ class KeyweeKeyboard : InputMethodService() {
     /** What has been heard so far, shown in the top row while you speak. */
     var heard = ""; private set
 
-    fun toggleDictation() { if (dictating) recognizer?.stopListening() else startDictation() }
+    fun toggleDictation() { if (dictating) { if (recognizer == null) endDictation() else recognizer?.stopListening() } else { retries = 0; startDictation() } }
+    private var retries = 0
 
-    private fun startDictation() {
+    /** The language being listened for ("fr-FR" or "en-US"); the FR/EN button in the top row flips it. */
+    var dictLang = "fr-FR"; private set
+
+    fun switchDictationLanguage() {
+        val other = if (dictLang == "fr-FR") "en-US" else "fr-FR"
+        getSharedPreferences("keywee", MODE_PRIVATE).edit().putString("dictLang", other).apply()
+        endDictation()
+        dictLang = other
+        dictating = true // stays "listening" while the speech service lets go of the last session
+        view?.invalidate()
+        main.postDelayed({ if (dictating && recognizer == null) startDictation(other) }, 350)
+    }
+
+    private fun startDictation(force: String? = null) {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, "Allow the microphone for Keywee, then tap the mic again", Toast.LENGTH_LONG).show()
             startActivity(android.content.Intent(this, MainActivity::class.java).putExtra("mic", true)
@@ -179,8 +193,13 @@ class KeyweeKeyboard : InputMethodService() {
             Toast.makeText(this, "This phone has no speech recognition to dictate with", Toast.LENGTH_LONG).show()
             return
         }
+        // the language of what is already written, else the one you used last
         val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()
-        val lang = if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US"
+        val words = Regex("\\p{L}{2,}").findAll(before).count()
+        val last = getSharedPreferences("keywee", MODE_PRIVATE).getString("dictLang", "fr-FR")!!
+        val lang = force ?: if (words >= 2) (if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US") else last
+        dictLang = lang
+        val both = arrayListOf(lang, if (lang == "fr-FR") "en-US" else "fr-FR")
         val r = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
         r.setRecognitionListener(object : android.speech.RecognitionListener {
             override fun onReadyForSpeech(params: android.os.Bundle?) {}
@@ -190,14 +209,22 @@ class KeyweeKeyboard : InputMethodService() {
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
             override fun onPartialResults(b: android.os.Bundle?) {
+                if (recognizer !== r) return // an old session, already replaced
                 b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { heard = it; view?.invalidate() }
             }
             override fun onResults(b: android.os.Bundle?) {
+                if (recognizer !== r) return // an old session, already replaced
                 val said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 endDictation()
                 if (said.isNotBlank()) commitDictation(said.trim())
             }
             override fun onError(error: Int) {
+                if (recognizer !== r) return // an old session, already replaced
+                if (error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY && retries++ < 3) {
+                    r.destroy(); recognizer = null
+                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 400)
+                    return
+                }
                 endDictation()
                 if (error != android.speech.SpeechRecognizer.ERROR_NO_MATCH && error != android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
                     error != android.speech.SpeechRecognizer.ERROR_CLIENT)
@@ -208,7 +235,16 @@ class KeyweeKeyboard : InputMethodService() {
         r.startListening(android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .apply {
+                // Android 14+: let the recognizer hear French or English, and follow you if you change mid-way
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    putExtra(android.speech.RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, both)
+                    putExtra(android.speech.RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, android.speech.RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                    putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, both)
+                }
+            })
         dictating = true
         heard = ""
         view?.invalidate()
