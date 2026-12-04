@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -127,6 +128,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val prefs = context.getSharedPreferences("keywee", Context.MODE_PRIVATE)
         tick = keyBuzz(vibrator, prefs.getFloat("keyVibration", 0.35f))
         holdMs = prefs.getFloat("holdDelay", 180f).toLong().coerceIn(80L, 800L)
+        loadAim(prefs.getString("aim", null))
     }
     init { loadHaptic() }
     private fun haptic() { try { tick?.let { vibrator?.vibrate(it) } } catch (_: Exception) {} }
@@ -137,6 +139,12 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         var cursorMoved = false
         var long: Runnable? = null
         var gliding = false
+        var lastY = downY
+        var repeated = false     // backspace held long enough to repeat
+        var swipeDelete = false  // backspace slid left: words get selected, deleted on release
+        var words = 0
+        var pad = false          // shift slid: the keys are a cursor pad
+        var shiftBefore = Shift.OFF
         val trace = ArrayList<PointF>()
         val visited = HashSet<Key>()
     }
@@ -161,6 +169,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private var alts: List<String> = emptyList()
 
     fun start(startPage: Int, enter: String) {
+        wordTaps.clear()
         loadHaptic() // the strength may have changed in Settings
         page = startPage
         enterLabel = enter
@@ -213,6 +222,94 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     }
 
     private fun keyW() = (width - 2 * side) / 10f
+
+    // ---- typing aid: where you really aim for each letter, and which letter likely comes next ----
+
+    /** Your average tap point on each letter, as a share of a key's width and height from its middle. */
+    private val aim = HashMap<Char, FloatArray>() // [dx, dy, samples]
+    private var aimDirty = 0
+    private var pendingAim: Pair<Char, PointF>? = null
+
+    private fun loadAim(json: String?) {
+        aim.clear(); pendingAim = null
+        try {
+            val o = org.json.JSONObject(json ?: return)
+            for (k in o.keys()) { val a = o.getJSONArray(k); aim[k[0]] = floatArrayOf(a.getDouble(0).toFloat(), a.getDouble(1).toFloat(), a.getDouble(2).toFloat()) }
+        } catch (_: Exception) {}
+    }
+
+    fun saveAim() {
+        if (aimDirty == 0) return
+        aimDirty = 0
+        val o = org.json.JSONObject()
+        for ((c, a) in aim) o.put(c.toString(), org.json.JSONArray().put(a[0].toDouble()).put(a[1].toDouble()).put(a[2].toDouble()))
+        context.getSharedPreferences("keywee", Context.MODE_PRIVATE).edit().putString("aim", o.toString()).apply()
+    }
+
+    /** The tap before was kept (you typed on): learn from it. */
+    private fun acceptAim() {
+        val (c, u) = pendingAim ?: return
+        pendingAim = null
+        if (abs(u.x) > 0.8f || abs(u.y) > 0.8f) return // a slip, not your aim
+        val a = aim.getOrPut(c) { floatArrayOf(0f, 0f, 0f) }
+        a[2] += 1f
+        val rate = max(1f / (a[2] + 4f), 0.03f) // careful at first, then a slow follow
+        a[0] = (a[0] + rate * (u.x - a[0])).coerceIn(-0.4f, 0.4f)
+        a[1] = (a[1] + rate * (u.y - a[1])).coerceIn(-0.4f, 0.4f)
+        if (++aimDirty >= 12) saveAim()
+    }
+
+    private fun aimCenter(k: Key): PointF {
+        val a = aim[k.text[0]]
+        return PointF(k.rect.centerX() + (a?.get(0) ?: 0f) * k.rect.width(), k.rect.centerY() + (a?.get(1) ?: 0f) * rowH)
+    }
+
+    private fun isLetter(k: Key?) = k != null && k.t == T.CHAR && k.text.length == 1 && k.text[0] in 'a'..'z'
+
+    /**
+     * The letter a tap at x,y most likely meant: near your usual aim for each key, nudged toward the letters that
+     * fit the word being typed. A tap in the middle of a key stays that key unless the other is far more likely.
+     */
+    private fun resolveTap(geo: Key, x: Float, y: Float): Key {
+        if (page != 0 || !isLetter(geo)) return geo
+        val odds = ime.letterOdds()
+        val kw = keyW()
+        var best = geo
+        var bestScore = -Float.MAX_VALUE
+        for (r in pages[0]) for (k in r) {
+            if (!isLetter(k)) continue
+            val c = aimCenter(k)
+            val ux = (x - c.x) / kw; val uy = (y - c.y) / rowH
+            val dd = ux * ux + uy * uy
+            if (dd > 2.2f) continue
+            var s = -dd / (2 * 0.42f * 0.42f)
+            if (odds != null) s += 0.7f * ln(0.85f * odds[k.text[0] - 'a'] + 0.15f / 26f)
+            if (s > bestScore) { bestScore = s; best = k }
+        }
+        return best
+    }
+
+    /** Where each letter of the word being typed was tapped (for autocorrect on space). */
+    val wordTaps = ArrayList<PointF>()
+
+    /** Each letter key's middle as you aim for it, and a key's size, for autocorrect. */
+    fun aimCenters(): Triple<Map<Char, PointF>, Float, Float> {
+        val m = HashMap<Char, PointF>()
+        for (r in pages[0]) for (k in r) if (isLetter(k)) m[k.text[0]] = aimCenter(k)
+        return Triple(m, keyW(), rowH)
+    }
+
+    /** A letter typed by a plain tap: resolve it, remember the tap for learning and autocorrect. */
+    private fun tapLetter(p: Ptr, k: Key) {
+        val geo = keyAt(p.downX, p.downY)
+        val use = if (geo === k) resolveTap(k, p.downX, p.downY) else k // slid to a neighbour: that one, as asked
+        if (isLetter(use)) {
+            acceptAim()
+            pendingAim = use.text[0] to PointF((p.downX - use.rect.centerX()) / use.rect.width(), (p.downY - use.rect.centerY()) / rowH)
+            wordTaps += PointF(p.downX, p.downY)
+        } else { acceptAim(); wordTaps.clear() }
+        commitChar(use.text)
+    }
 
     // the emoji key: a round smiley in the key's ink, Cooldown-weight stroke
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -355,8 +452,22 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val top = 7 * dp
         val h = stripH - 12 * dp
         var x = 8 * dp
-        val right = width - 30 * dp
+        val right = width - 72 * dp
         text.textSize = 14 * dp
+        drawMic(canvas, top, h)
+        if (ime.dictating) {
+            // dictating: what has been heard so far, or a prompt
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 15 * dp
+            text.color = if (ime.heard.isEmpty()) faded(ink, 0x88) else ink
+            var shown = ime.heard.ifEmpty { "Listening… tap the mic to stop" }
+            while (shown.isNotEmpty() && text.measureText(shown) > right - x) shown = shown.drop(1)
+            canvas.drawText(shown, x + 4 * dp, top + h / 2 + 5 * dp, text)
+            text.textAlign = Paint.Align.CENTER
+            fill.color = if (Hub.connectedCount() > 0) green else 0xFF8A8A9A.toInt()
+            canvas.drawCircle(width - 15 * dp, stripH / 2, 5 * dp, fill)
+            return
+        }
         val draft = ime.draft
         if (draft != null) {
             // writing a new shortcut: a field with what you type, then Cancel and Add
@@ -464,6 +575,24 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         canvas.drawCircle(width - 15 * dp, stripH / 2, 5 * dp, fill)
     }
 
+    /** The mic, left of the link dot: a round button, yellow while listening. */
+    private fun drawMic(canvas: Canvas, top: Float, h: Float) {
+        if (ime.draft != null) return // writing a shortcut: Cancel and Add sit there
+        val cx = width - 46 * dp
+        val cy = top + h / 2
+        val r = RectF(cx - h / 2, top, cx + h / 2, top + h)
+        fill.color = when { ime.dictating -> yellow; chipDown?.action == "mic" -> pressedBg; else -> keyBg }
+        canvas.drawRoundRect(r, h / 2, h / 2, fill)
+        iconPaint.color = if (ime.dictating) navy else ink
+        iconPaint.strokeWidth = 2 * dp
+        iconPaint.style = Paint.Style.STROKE
+        val bw = 3.6f * dp; val bh = 6.5f * dp
+        canvas.drawRoundRect(RectF(cx - bw, cy - bh - 2 * dp, cx + bw, cy + bh - 5 * dp), bw, bw, iconPaint)
+        canvas.drawArc(RectF(cx - 6.5f * dp, cy - 7 * dp, cx + 6.5f * dp, cy + 5.5f * dp), 20f, 140f, false, iconPaint)
+        canvas.drawLine(cx, cy + 5.5f * dp, cx, cy + 8.5f * dp, iconPaint)
+        chips += Chip(null, null, r, "mic")
+    }
+
     private fun thumb(e: Hub.Recent): Bitmap? {
         e.thumb?.let { return it }
         val b = e.item.image ?: return null
@@ -527,6 +656,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                     if (c.rect.contains(e.getX(i), e.getY(i))) {
                         haptic()
                         when {
+                            c.action == "mic" -> ime.toggleDictation()
                             c.action == "fill" -> ime.draftSuggestion?.let { ime.fillDraft(it) }
                             c.action == "cancel" -> ime.cancelDraft()
                             c.action == "save" -> ime.saveDraft()
@@ -552,7 +682,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         if (popup == null) ptrs.values.forEach { p ->
             if (!p.consumed && !p.gliding && p.key?.t == T.CHAR) {
                 p.long?.let { handler.removeCallbacks(it) }
-                commitChar(p.key!!.text)
+                tapLetter(p, p.key!!)
                 released[p.key!!] = SystemClock.uptimeMillis()
                 p.consumed = true
             }
@@ -564,12 +694,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         haptic()
         when (key.t) {
             T.BACK -> {
-                ime.backspace()
-                val r = object : Runnable { override fun run() { ime.backspace(); haptic(); handler.postDelayed(this, 55) } }
+                // deleted on release (a slide left selects words instead); held, it repeats
+                val r = object : Runnable { override fun run() { p.repeated = true; wordTaps.clear(); pendingAim = null; ime.backspace(); haptic(); handler.postDelayed(this, 55) } }
                 repeat = r
                 handler.postDelayed(r, 420)
             }
             T.SHIFT -> {
+                p.shiftBefore = shift
                 val now = SystemClock.uptimeMillis()
                 shift = when {
                     shift == Shift.OFF -> Shift.ONCE
@@ -621,12 +752,53 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             return
         }
         val k = p.key ?: return
+        if (k.t == T.BACK && !p.repeated) {
+            // slide left from backspace: select word after word back from the cursor, delete them on release
+            val kw = keyW()
+            val dx = p.downX - x
+            if (!p.swipeDelete && dx > kw * 0.6f) {
+                p.swipeDelete = true
+                wordTaps.clear(); pendingAim = null
+                repeat?.let { handler.removeCallbacks(it) }; repeat = null
+                ime.deleteSwipeBegin()
+            }
+            if (p.swipeDelete) {
+                val n = if (dx < kw * 0.6f) 0 else 1 + ((dx - kw * 0.6f) / (kw * 0.55f)).toInt()
+                if (n != p.words) { p.words = ime.deleteSwipe(n); haptic() }
+            }
+            return
+        }
+        if (k.t == T.SHIFT) {
+            // slide from shift: the keyboard becomes a cursor pad, in every direction
+            if (!p.pad && hypot(x - p.downX, y - p.downY) > keyW() * 0.6f) {
+                p.pad = true
+                wordTaps.clear()
+                shift = p.shiftBefore
+                shiftHeld = false
+                p.lastX = x; p.lastY = y
+                invalidate()
+            }
+            if (p.pad) {
+                val stepX = 12 * dp
+                val stepY = rowH * 0.6f
+                while (abs(x - p.lastX) >= stepX) {
+                    val dir = if (x > p.lastX) 1 else -1
+                    ime.moveCursor(dir); p.lastX += dir * stepX; haptic()
+                }
+                while (abs(y - p.lastY) >= stepY) {
+                    val dir = if (y > p.lastY) 1 else -1
+                    ime.moveCursorV(dir); p.lastY += dir * stepY; haptic()
+                }
+            }
+            return
+        }
         if (k.t == T.SPACE) {
             if (p.consumed) return
             val step = 14 * dp
             while (abs(x - p.lastX) >= step) {
                 val dir = if (x > p.lastX) 1 else -1
                 ime.moveCursor(dir)
+                wordTaps.clear()
                 p.lastX += dir * step
                 if (!p.cursorMoved) { p.cursorMoved = true; p.long?.let { handler.removeCallbacks(it) } }
                 haptic()
@@ -668,11 +840,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val pop = popup
         if (pop != null && pop.ptr == id) {
             popup = null
+            wordTaps.clear(); pendingAim = null
             commitChar(pop.options[pop.sel], already = true)
             invalidate()
             return
         }
         if (p.gliding) {
+            wordTaps.clear(); pendingAim = null
             trail = p.trace.toList()
             trailEnd = now
             val centers = HashMap<Char, PointF>()
@@ -686,17 +860,22 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             invalidate()
             return
         }
+        if (p.swipeDelete) {
+            ime.deleteSwipeEnd()
+            invalidate()
+            return
+        }
         val k = p.key
         if (k != null && !p.consumed) when (k.t) {
-            T.CHAR -> if (k.text.isNotEmpty()) commitChar(k.text)
-            T.SPACE -> if (!p.cursorMoved) ime.space()
-            T.BACK -> {}
+            T.CHAR -> if (k.text.isNotEmpty()) tapLetter(p, k)
+            T.SPACE -> if (!p.cursorMoved) { acceptAim(); ime.space(); wordTaps.clear() }
+            T.BACK -> if (!p.repeated) { pendingAim = null; if (wordTaps.isNotEmpty()) wordTaps.removeAt(wordTaps.size - 1); ime.backspace() }
             T.SHIFT -> {}
             T.SYM1 -> { page = 1; if (shift != Shift.LOCK) shift = Shift.OFF }
             T.SYM2 -> page = 2
             T.ABC -> page = 0
             T.EMOJI -> ime.showEmoji()
-            T.ENTER -> ime.enter()
+            T.ENTER -> { acceptAim(); wordTaps.clear(); ime.enter() }
         }
         if (k?.t == T.BACK) { repeat?.let { handler.removeCallbacks(it) }; repeat = null }
         if (k?.t == T.SHIFT) {

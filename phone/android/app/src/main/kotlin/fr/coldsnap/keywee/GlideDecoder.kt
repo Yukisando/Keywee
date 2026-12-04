@@ -15,6 +15,8 @@ import kotlin.math.ln
 class GlideDecoder(context: Context) {
     /** [fr] and [en]: how common the word is in each language (natural-log scale, 0 = not used there). */
     private class Word(val text: String, val keys: String, val fr: Float, val en: Float) {
+        /** Letters as tapped one by one: accents dropped, double letters kept ("bonjour", "aller"). */
+        val plain = plainOf(text)
         /** How common for someone writing French with weight [lambda] (and English with the rest). */
         fun freq(lambda: Float): Float {
             val p = (if (fr > 0) lambda * exp(fr.toDouble()) else 0.0) + (if (en > 0) (1 - lambda) * exp(en.toDouble()) else 0.0)
@@ -25,6 +27,12 @@ class GlideDecoder(context: Context) {
     // words by (first key, last key) of their key path, and by spelling (to tell which language you are writing)
     private val buckets = HashMap<Int, MutableList<Word>>()
     private val byText = HashMap<String, Word>()
+    // for taps: words sorted by their tapped letters, with running totals of how common they are (which letter
+    // likely comes next), and words by length (autocorrect)
+    private var sorted: Array<Word> = emptyArray()
+    private var cumFr = DoubleArray(1)
+    private var cumEn = DoubleArray(1)
+    private val byLen = HashMap<Int, MutableList<Word>>()
     @Volatile var ready = false; private set
 
     init {
@@ -38,10 +46,18 @@ class GlideDecoder(context: Context) {
                         val w = parts[0]
                         val word = Word(w, keysOf(w), (parts[1].toFloatOrNull() ?: 0f) / 10f, (parts[2].toFloatOrNull() ?: 0f) / 10f)
                         byText[w] = word
+                        if (word.plain.isNotEmpty()) byLen.getOrPut(word.plain.length) { ArrayList() }.add(word)
                         if (word.keys.length < 2) continue
                         buckets.getOrPut(bucket(word.keys.first(), word.keys.last())) { ArrayList() }.add(word)
                     }
                 }
+                val all = byText.values.filter { it.plain.isNotEmpty() }.sortedBy { it.plain }.toTypedArray()
+                val fr = DoubleArray(all.size + 1); val en = DoubleArray(all.size + 1)
+                for (i in all.indices) {
+                    fr[i + 1] = fr[i] + (if (all[i].fr > 0) exp(all[i].fr.toDouble()) else 0.0)
+                    en[i + 1] = en[i] + (if (all[i].en > 0) exp(all[i].en.toDouble()) else 0.0)
+                }
+                sorted = all; cumFr = fr; cumEn = en
                 ready = true
             } catch (_: Exception) {}
         }.apply { isDaemon = true; name = "keywee-words" }.start()
@@ -66,6 +82,19 @@ class GlideDecoder(context: Context) {
                     else -> if (ch in 'a'..'z') ch.toString() else return ""
                 }
                 for (c in k) if (sb.isEmpty() || sb.last() != c) sb.append(c)
+            }
+            return sb.toString()
+        }
+
+        /** The letters a word is tapped with: accents dropped, ligatures split, apostrophes left out ("" if other signs). */
+        fun plainOf(w: String): String {
+            val sb = StringBuilder()
+            for (ch in w.lowercase()) when (ch) {
+                'à', 'â', 'ä', 'á' -> sb.append('a'); 'é', 'è', 'ê', 'ë' -> sb.append('e'); 'î', 'ï', 'í', 'ì' -> sb.append('i')
+                'ô', 'ö', 'ó', 'ò' -> sb.append('o'); 'ù', 'û', 'ü', 'ú' -> sb.append('u'); 'ç' -> sb.append('c')
+                'ÿ' -> sb.append('y'); 'ñ' -> sb.append('n'); 'æ' -> sb.append("ae"); 'œ' -> sb.append("oe"); 'ß' -> sb.append("ss")
+                '\'', '’' -> {}
+                else -> if (ch in 'a'..'z') sb.append(ch) else return ""
             }
             return sb.toString()
         }
@@ -178,5 +207,98 @@ class GlideDecoder(context: Context) {
         loc /= N
         val cost = 0.6f * loc + 0.4f * (miss / tpl.size)
         return -(cost * cost) / (2 * SIGMA * SIGMA) + FREQ * w.freq(french)
+    }
+
+    // ---- taps ----
+
+    /** Is [w] a word Keywee knows (the list, or one you kept by undoing a correction)? */
+    fun known(w: String, mine: Set<String>) = w.lowercase().let { it in byText || it in mine }
+
+    private fun lowerBound(key: String): Int {
+        var lo = 0; var hi = sorted.size
+        while (lo < hi) { val m = (lo + hi) ushr 1; if (sorted[m].plain < key) lo = m + 1 else hi = m }
+        return lo
+    }
+
+    /**
+     * How likely each letter a..z is to come next after [prefix] (tapped letters of the word so far), for someone
+     * writing French with weight [french]. Null when no known word starts that way.
+     */
+    fun nextLetters(prefix: String, french: Float): FloatArray? {
+        if (!ready) return null
+        val out = FloatArray(26)
+        var total = 0.0
+        var lo = lowerBound(prefix + 'a')
+        for (c in 0 until 26) {
+            val hi = lowerBound(prefix + ('a' + c + 1))
+            val w = french * (cumFr[hi] - cumFr[lo]) + (1 - french) * (cumEn[hi] - cumEn[lo])
+            out[c] = w.toFloat(); total += w
+            lo = hi
+        }
+        if (total <= 0) return null
+        for (c in 0 until 26) out[c] = (out[c] / total).toFloat()
+        return out
+    }
+
+    /**
+     * Autocorrect for a typed word Keywee doesn't know: [taps] are where each letter was tapped, [centers] where each
+     * key's middle is for you (both in pixels, keys [sx] wide and [sy] tall). Returns a better word, or null to keep it.
+     */
+    fun correct(typed: String, taps: List<PointF>, centers: Map<Char, PointF>, sx: Float, sy: Float, french: Float): String? {
+        if (!ready) return null
+        val p = plainOf(typed)
+        val n = p.length
+        if (n < 2 || taps.size != n) return null
+        val two = 2 * 0.5f * 0.5f
+        fun d(t: Int, ch: Char): Float {
+            val c = centers[ch] ?: return 9f
+            val dx = (taps[t].x - c.x) / sx; val dy = (taps[t].y - c.y) / sy
+            return (dx * dx + dy * dy) / two
+        }
+        val base = -(0 until n).sumOf { d(it, p[it]).toDouble() }.toFloat() + 0.8f * 3f
+        var best: Word? = null
+        // short words (often chat shorthand: mdr, jsp, tkt) need a much clearer case
+        var bestScore = base + if (n >= 4) 1.2f else 2.5f
+        // same length: each tap was meant for a nearby key
+        for (w in byLen[n].orEmpty()) {
+            val bonus = 0.8f * w.freq(french)
+            var cost = 0f
+            for (i in 0 until n) { cost += d(i, w.plain[i]); if (bonus - cost < bestScore) break }
+            if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w }
+        }
+        // one letter too many (a stray tap), or one missing: only for longer words
+        if (n < 5) return finish(best?.text, typed)
+        for (w in byLen[n - 1].orEmpty()) {
+            val bonus = 0.8f * w.freq(french) - 3f
+            if (bonus < bestScore) continue
+            var minCost = Float.MAX_VALUE
+            for (skip in 0 until n) {
+                var cost = 0f; var j = 0
+                for (i in 0 until n) { if (i == skip) continue; cost += d(i, w.plain[j++]); if (cost > minCost) break }
+                if (cost < minCost) minCost = cost
+            }
+            if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
+        }
+        for (w in byLen[n + 1].orEmpty()) {
+            val bonus = 0.8f * w.freq(french) - 3f
+            if (bonus < bestScore) continue
+            var minCost = Float.MAX_VALUE
+            for (gap in 0..n) {
+                var cost = 0f; var j = 0
+                for (i in 0 until n) { if (j == gap) j++; cost += d(i, w.plain[j++]); if (cost > minCost) break }
+                if (cost < minCost) minCost = cost
+            }
+            if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
+        }
+        return finish(best?.text, typed)
+    }
+
+    private fun finish(fix: String?, typed: String): String? {
+        if (fix == null || fix.equals(typed, true)) return null
+        return when {
+            typed.length > 1 && typed.all { !it.isLetter() || it.isUpperCase() } -> fix.uppercase()
+            typed[0].isUpperCase() -> fix.replaceFirstChar { it.uppercase() }
+            else -> fix
+        }
     }
 }

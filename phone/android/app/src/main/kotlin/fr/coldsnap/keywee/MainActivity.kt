@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         openSettings = intent?.getBooleanExtra("settings", false) == true
+        askMic(intent)
         KeyweeService.start(this)
         Updater.listen { runOnUiThread { push() } }
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
@@ -39,6 +40,21 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("settings", false)) { openSettings = true; push() }
+        askMic(intent)
+    }
+
+    /** The keyboard's mic asks here for the microphone (a keyboard can't show the question itself). */
+    private fun askMic(i: Intent?) {
+        if (i?.getBooleanExtra("mic", false) == true && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            android.widget.Toast.makeText(this, "Microphone allowed: tap the mic on the keyboard to dictate", android.widget.Toast.LENGTH_LONG).show()
+            moveTaskToBack(true) // back to the app you were typing in
+        }
     }
 
     override fun onDestroy() {
@@ -133,6 +149,10 @@ class MainActivity : FlutterActivity() {
                     call.argument<Double>("keyVibration")?.let { Hub.store.keyVibration = it }
                     call.argument<Double>("holdDelay")?.let { Hub.store.holdDelay = it }
                     Hub.changed()
+                    result.success(null)
+                }
+                "forgetTyping" -> {
+                    getSharedPreferences("keywee", Context.MODE_PRIVATE).edit().remove("aim").remove("myWords").apply()
                     result.success(null)
                 }
                 "buzz" -> {

@@ -120,6 +120,24 @@ class SettingsSheet extends StatelessWidget {
             label: '${state.holdDelay.round()} ms',
             onChanged: (v) => Core.settings(holdDelay: v),
           ),
+          const SizedBox(height: 4),
+          Text(
+            'Keywee learns where you really tap on each key and favours the letters that fit the word you are typing. '
+            'On space, a word it does not know becomes the closest common word; one backspace right after brings yours '
+            'back, and Keywee keeps it. Slide left from backspace to delete words, slide from shift to move the cursor.',
+            style: caption,
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () {
+                Core.forgetTyping();
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Keywee forgot how you tap and the words you kept')));
+              },
+              child: const Text('Forget what it learnt'),
+            ),
+          ),
         ],
         if (state.keyboard != 'active') ...[
           const SizedBox(height: 10),

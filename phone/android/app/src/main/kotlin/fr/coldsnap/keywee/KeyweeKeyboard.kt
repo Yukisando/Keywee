@@ -100,6 +100,15 @@ class KeyweeKeyboard : InputMethodService() {
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
         view?.start(if (numeric) 1 else 0, enterLabel(info))
+        val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+        // passwords, e-mail addresses and links are typed exactly as tapped
+        smart = cls == InputType.TYPE_CLASS_TEXT && variation !in setOf(InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI)
+        lastFix = null
+        // Settings may have reset what Keywee learnt
+        mine.clear(); mine.addAll(getSharedPreferences("keywee", MODE_PRIVATE).getStringSet("myWords", emptySet())!!)
         panel?.visibility = View.GONE
         emoji?.visibility = View.GONE
         draft = null
@@ -110,6 +119,8 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        view?.saveAim()
+        endDictation()
         panel?.visibility = View.GONE
         emoji?.visibility = View.GONE
         super.onFinishInputView(finishingInput)
@@ -117,6 +128,7 @@ class KeyweeKeyboard : InputMethodService() {
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        selStart = newSelStart; selEnd = newSelEnd
         autoCap()
     }
 
@@ -148,7 +160,139 @@ class KeyweeKeyboard : InputMethodService() {
 
     // ---- what the keys do ----
 
+    // ---- dictation: the mic in the top row, Android's own speech recognition ----
+    private var recognizer: android.speech.SpeechRecognizer? = null
+    var dictating = false; private set
+    /** What has been heard so far, shown in the top row while you speak. */
+    var heard = ""; private set
+
+    fun toggleDictation() { if (dictating) recognizer?.stopListening() else startDictation() }
+
+    private fun startDictation() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Allow the microphone for Keywee, then tap the mic again", Toast.LENGTH_LONG).show()
+            startActivity(android.content.Intent(this, MainActivity::class.java).putExtra("mic", true)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            return
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "This phone has no speech recognition to dictate with", Toast.LENGTH_LONG).show()
+            return
+        }
+        val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty()
+        val lang = if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US"
+        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+        r.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: android.os.Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+            override fun onPartialResults(b: android.os.Bundle?) {
+                b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { heard = it; view?.invalidate() }
+            }
+            override fun onResults(b: android.os.Bundle?) {
+                val said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                endDictation()
+                if (said.isNotBlank()) commitDictation(said.trim())
+            }
+            override fun onError(error: Int) {
+                endDictation()
+                if (error != android.speech.SpeechRecognizer.ERROR_NO_MATCH && error != android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+                    error != android.speech.SpeechRecognizer.ERROR_CLIENT)
+                    Toast.makeText(this@KeyweeKeyboard, "Dictation stopped: speech recognition failed (error $error). Try again.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        recognizer = r
+        r.startListening(android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        dictating = true
+        heard = ""
+        view?.invalidate()
+    }
+
+    private fun endDictation() {
+        recognizer?.destroy()
+        recognizer = null
+        dictating = false
+        heard = ""
+        view?.invalidate()
+    }
+
+    /** The words said go in like a glided word: a space before when needed, a capital where a sentence starts. */
+    private fun commitDictation(said: String) {
+        draft?.let { d -> if (d.isNotEmpty() && !d.endsWith(" ")) d.append(' '); d.append(said); view?.invalidate(); return }
+        val ic = currentInputConnection ?: return
+        val type = currentInputEditorInfo?.inputType ?: 0
+        val cap = type != 0 && ic.getCursorCapsMode(type) != 0
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val space = pendingSpace || (before.isNotEmpty() && !before[0].isWhitespace() && before[0] !in "([{\"'«-/@’")
+        val text = if (cap) said.replaceFirstChar { it.uppercase() } else said
+        ic.commitText((if (space) " " else "") + text, 1)
+        pendingSpace = true
+        lastGlide = null
+        lastFix = null
+        lastSpace = 0
+    }
+
+    // ---- typing aid ----
+    private var smart = false
+    /** The last autocorrection: one backspace right after it brings your word back (and Keywee keeps that word). */
+    private class Fix(val typed: String, val fixed: String)
+    private var lastFix: Fix? = null
+    private val mine: MutableSet<String> by lazy {
+        getSharedPreferences("keywee", MODE_PRIVATE).getStringSet("myWords", emptySet())!!.toMutableSet()
+    }
+
+    /** The letters of the word being typed (after the last space or sign), as tapped. */
+    private fun currentWord(before: String): String {
+        var i = before.length
+        while (i > 0 && before[i - 1].isLetter()) i--
+        return before.substring(i)
+    }
+
+    /** How likely each letter is next, for the tap being resolved; null when it should go exactly as tapped. */
+    fun letterOdds(): FloatArray? {
+        if (!smart || draft != null || !decoder.ready) return null
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: return null
+        val word = if (pendingSpace) "" else currentWord(before)
+        val prefix = GlideDecoder.plainOf(word)
+        if (word.isNotEmpty() && prefix.isEmpty()) return null
+        return decoder.nextLetters(prefix, decoder.frenchWeight(before))
+    }
+
+    /** On space: an unknown word whose taps fit a common word better becomes that word. Returns true if it did. */
+    private fun autocorrect(): Boolean {
+        val v = view ?: return false
+        if (!smart || draft != null || !decoder.ready) return false
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return false
+        val word = currentWord(before)
+        if (word.length < 2 || decoder.known(word, mine)) return false
+        if (word.drop(1).any { it.isUpperCase() } && !word.all { it.isUpperCase() }) return false // iPhone, McDo: left alone
+        val head = before.substring(0, before.length - word.length)
+        if (head.endsWith("'") || head.endsWith("’")) {
+            // aujourd'hui: only after a plain elision (d', l', j'...) is the part after the apostrophe a word of its own
+            val token = Regex("[\\p{L}'’]+$").find(before)?.value.orEmpty()
+            if (decoder.known(token, mine)) return false
+            val el = token.lowercase().substringBefore('\'').substringBefore('’')
+            if (el !in setOf("d", "l", "j", "n", "s", "qu", "m", "t", "c", "jusqu", "lorsqu", "puisqu")) return false
+        }
+        val (centers, sx, sy) = v.aimCenters()
+        val fix = decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, decoder.frenchWeight(head)) ?: return false
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(word.length, 0)
+        ic.commitText("$fix ", 1)
+        ic.endBatchEdit()
+        lastFix = Fix(word, fix)
+        return true
+    }
+
     fun type(s: String) {
+        lastFix = null
         draft?.let { it.append(s); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
         // a letter right after a glided word starts a new word; punctuation sticks to it
@@ -163,9 +307,12 @@ class KeyweeKeyboard : InputMethodService() {
     fun space() {
         draft?.let { it.append(' '); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
+        val glided = lastGlide != null
         pendingSpace = false
         lastGlide = null
+        lastFix = null
         val now = SystemClock.uptimeMillis()
+        if (!glided && autocorrect()) { lastSpace = now; return }
         if (now - lastSpace < 450) {
             val before = ic.getTextBeforeCursor(2, 0)
             if (before != null && before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
@@ -183,9 +330,21 @@ class KeyweeKeyboard : InputMethodService() {
         draft?.let { if (it.isNotEmpty()) it.deleteCharAt(it.length - 1); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
         val glided = lastGlide
+        val fix = lastFix
         pendingSpace = false
         lastGlide = null
+        lastFix = null
         lastSpace = 0
+        // right after an autocorrection: your own word comes back, and Keywee leaves it alone from now on
+        if (fix != null && ic.getTextBeforeCursor(fix.fixed.length + 1, 0)?.toString() == fix.fixed + " ") {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(fix.fixed.length + 1, 0)
+            ic.commitText(fix.typed, 1)
+            ic.endBatchEdit()
+            mine += fix.typed.lowercase()
+            getSharedPreferences("keywee", MODE_PRIVATE).edit().putStringSet("myWords", mine.toSet()).apply()
+            return
+        }
         view?.showAlts(emptyList())
         if (!ic.getSelectedText(0).isNullOrEmpty()) { ic.commitText("", 1); return }
         // Backspace right after a glide removes the whole word, like Gboard
@@ -196,9 +355,56 @@ class KeyweeKeyboard : InputMethodService() {
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) // a key event works in every field, emoji pairs included
     }
 
+    // ---- slide left from backspace: select words back from the cursor, delete them on release ----
+    private var selStart = -1
+    private var selEnd = -1
+    private var swipeAnchor = -1
+    private var swipeBefore = ""
+
+    fun deleteSwipeBegin() {
+        val ic = currentInputConnection
+        swipeAnchor = -1
+        if (draft != null || ic == null) return
+        if (selStart < 0 || selStart != selEnd) {
+            val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+            if (et != null) { selStart = et.startOffset + et.selectionStart; selEnd = et.startOffset + et.selectionEnd }
+        }
+        if (selStart < 0 || selStart != selEnd) return
+        swipeAnchor = selEnd
+        swipeBefore = ic.getTextBeforeCursor(4000, 0)?.toString().orEmpty()
+        pendingSpace = false; lastGlide = null; lastSpace = 0
+    }
+
+    /** Selects the last [n] words before the cursor; returns how many it could. */
+    fun deleteSwipe(n: Int): Int {
+        val ic = currentInputConnection ?: return 0
+        if (swipeAnchor < 0) return 0
+        var i = swipeBefore.length
+        var got = 0
+        while (got < n && i > 0) {
+            while (i > 0 && swipeBefore[i - 1].isWhitespace()) i--
+            while (i > 0 && !swipeBefore[i - 1].isWhitespace()) i--
+            got++
+        }
+        val back = swipeBefore.length - i
+        ic.setSelection(swipeAnchor - back, swipeAnchor)
+        return got
+    }
+
+    fun deleteSwipeEnd() {
+        val ic = currentInputConnection ?: return
+        if (swipeAnchor < 0) return
+        if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1)
+        else ic.setSelection(swipeAnchor, swipeAnchor)
+        swipeAnchor = -1
+    }
+
+    fun moveCursorV(dir: Int) { if (draft == null) sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN) }
+
     fun moveCursor(dir: Int) = if (draft != null) Unit else sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
 
     fun enter() {
+        lastFix = null
         if (draft != null) { saveDraft(); return }
         pendingSpace = false
         lastGlide = null

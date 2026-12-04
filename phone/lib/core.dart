@@ -42,6 +42,7 @@ class Core {
   static void settings({double? speed, bool? natural, bool? boot, double? keyVibration, double? holdDelay}) =>
       _m.invokeMethod('settings',
           {'speed': speed, 'natural': natural, 'boot': boot, 'keyVibration': keyVibration, 'holdDelay': holdDelay});
+  static void forgetTyping() => _m.invokeMethod('forgetTyping');
   static void buzz(double level) => _m.invokeMethod('buzz', {'level': level});
   static void open(String url) => _m.invokeMethod('open', {'url': url});
   static void shortcutAdd(String text) => _m.invokeMethod('shortcutAdd', {'text': text});
