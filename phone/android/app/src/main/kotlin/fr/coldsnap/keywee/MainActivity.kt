@@ -101,6 +101,13 @@ class MainActivity : FlutterActivity() {
                     Hub.changed()
                     result.success(null)
                 }
+                "hideNotification" -> {
+                    // A blocked channel hides the notification; the background link keeps running.
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, KeyweeService.CHANNEL))
+                    result.success(null)
+                }
                 "update" -> { Updater.run(this, install = arg("install")); result.success(null) }
                 else -> result.notImplemented()
             }

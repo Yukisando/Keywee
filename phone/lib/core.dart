@@ -33,6 +33,7 @@ class Core {
 
   static void text(String t) => _m.invokeMethod('text', {'text': t});
   static Future<String> sendClipboard() async => (await _m.invokeMethod<String>('sendClipboard')) ?? '';
+  static void hideNotification() => _m.invokeMethod('hideNotification');
   static void select(String id) => _m.invokeMethod('select', {'id': id});
   static void remove(String id) => _m.invokeMethod('remove', {'id': id});
   static Future<String?> pairQr(String payload) => _m.invokeMethod<String>('pairQr', {'payload': payload});

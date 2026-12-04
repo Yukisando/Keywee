@@ -45,6 +45,13 @@ class SettingsSheet extends StatelessWidget {
           value: state.boot,
           onChanged: (v) => Core.settings(boot: v),
         ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Hide the notification'),
+          subtitle: const Text('Turn off "Connection to your PCs": Keywee keeps working, the notification is gone'),
+          trailing: const Icon(Icons.open_in_new, size: 20),
+          onTap: Core.hideNotification,
+        ),
         const Divider(height: 32),
         const Text('Clipboard', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),

@@ -21,7 +21,10 @@ import androidx.core.content.ContextCompat
  */
 class KeyweeService : Service() {
     companion object {
-        private const val CHANNEL = "link"
+        // Minimum importance: Android insists on a notification while the link runs in the background, but at this
+        // level it has no status-bar icon and sits folded at the bottom of the shade. (An app cannot lower a channel
+        // once made, hence the new id; the old "link" channel is deleted.)
+        const val CHANNEL = "link-quiet"
         private const val ID = 1
 
         fun start(c: Context) {
@@ -41,7 +44,8 @@ class KeyweeService : Service() {
         super.onCreate()
         Hub.init(this)
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Connection to your PCs", NotificationManager.IMPORTANCE_LOW).apply {
+        nm.deleteNotificationChannel("link")
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Connection to your PCs", NotificationManager.IMPORTANCE_MIN).apply {
             setShowBadge(false)
             description = "Shown while Keywee keeps your PCs' clipboard in sync."
         })
@@ -78,10 +82,13 @@ class KeyweeService : Service() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION), flags)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFB86F4E.toInt()) // kiwi brown instead of the system blue
+            .setLargeIcon(android.graphics.BitmapFactory.decodeResource(resources, R.drawable.notification_logo))
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentTitle("Keywee")
             .setContentText(Hub.summary())
             .setContentIntent(open)
-            .setOngoing(true)
+            .setOngoing(false) // Android 14+ lets it be swiped away; the link keeps running
             .setSilent(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, "Send clipboard", send)
