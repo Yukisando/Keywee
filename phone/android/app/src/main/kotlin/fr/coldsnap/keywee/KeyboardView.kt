@@ -158,8 +158,6 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         var repeated = false     // backspace held long enough to repeat
         var swipeDelete = false  // backspace slid left: words get selected, deleted on release
         var words = 0
-        var pad = false          // shift slid: the keys are a cursor pad
-        var shiftBefore = Shift.OFF
         val trace = ArrayList<PointF>()
         val visited = HashSet<Key>()
     }
@@ -478,21 +476,25 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             text.textAlign = Paint.Align.LEFT
             text.textSize = 15 * dp
             text.color = if (ime.heard.isEmpty()) faded(ink, 0x88) else ink
-            // FR / EN: tap to listen in the other language
-            val lw = 42 * dp
-            val lr = RectF(right - lw - 2 * dp, top, right - 2 * dp, top + h)
-            fill.color = if (chipDown?.action == "lang") pressedBg else keyBg
-            canvas.drawRoundRect(lr, h / 2, h / 2, fill)
-            text.textAlign = Paint.Align.CENTER
-            text.textSize = 13 * dp
-            text.color = ink
-            canvas.drawText(if (ime.dictLang.startsWith("fr")) "FR" else "EN", lr.centerX(), lr.centerY() - (text.descent() + text.ascent()) / 2, text)
-            chips += Chip(null, null, lr, "lang")
+            // FR / EN: tap to listen in the other language. Only when the recognizer can't hear both by itself.
+            var end = right
+            if (!ime.bilingual) {
+                val lw = 42 * dp
+                val lr = RectF(right - lw - 2 * dp, top, right - 2 * dp, top + h)
+                fill.color = if (chipDown?.action == "lang") pressedBg else keyBg
+                canvas.drawRoundRect(lr, h / 2, h / 2, fill)
+                text.textAlign = Paint.Align.CENTER
+                text.textSize = 13 * dp
+                text.color = ink
+                canvas.drawText(if (ime.dictLang.startsWith("fr")) "FR" else "EN", lr.centerX(), lr.centerY() - (text.descent() + text.ascent()) / 2, text)
+                chips += Chip(null, null, lr, "lang")
+                end = lr.left
+            }
             text.textAlign = Paint.Align.LEFT
             text.textSize = 15 * dp
             text.color = if (ime.heard.isEmpty()) faded(ink, 0x88) else ink
-            var shown = ime.heard.ifEmpty { "Listening… tap the mic to stop" }
-            while (shown.isNotEmpty() && text.measureText(shown) > lr.left - 6 * dp - x) shown = shown.drop(1)
+            var shown = ime.heard.ifEmpty { if (ime.dictNote.isNotEmpty()) "Listening… (${ime.dictNote})" else "Listening… tap the mic to stop" }
+            while (shown.isNotEmpty() && text.measureText(shown) > end - 6 * dp - x) shown = shown.drop(1)
             canvas.drawText(shown, x + 4 * dp, top + h / 2 + 5 * dp, text)
             text.textAlign = Paint.Align.CENTER
             fill.color = if (Hub.connectedCount() > 0) green else 0xFF8A8A9A.toInt()
@@ -732,7 +734,6 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 handler.postDelayed(r, 420)
             }
             T.SHIFT -> {
-                p.shiftBefore = shift
                 val now = SystemClock.uptimeMillis()
                 shift = when {
                     shift == Shift.OFF -> Shift.ONCE
@@ -807,30 +808,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             }
             return
         }
-        if (k.t == T.SHIFT) {
-            // slide from shift: the keyboard becomes a cursor pad, in every direction
-            if (!p.pad && hypot(x - p.downX, y - p.downY) > keyW() * 0.6f) {
-                p.pad = true
-                wordTaps.clear()
-                shift = p.shiftBefore
-                shiftHeld = false
-                p.lastX = x; p.lastY = y
-                invalidate()
-            }
-            if (p.pad) {
-                val stepX = 12 * dp
-                val stepY = rowH * 0.6f
-                while (abs(x - p.lastX) >= stepX) {
-                    val dir = if (x > p.lastX) 1 else -1
-                    ime.moveCursor(dir); p.lastX += dir * stepX; haptic()
-                }
-                while (abs(y - p.lastY) >= stepY) {
-                    val dir = if (y > p.lastY) 1 else -1
-                    ime.moveCursorV(dir); p.lastY += dir * stepY; haptic()
-                }
-            }
-            return
-        }
+        if (k.t == T.SHIFT) return
         if (k.t == T.SPACE) {
             if (p.consumed) return
             val step = 14 * dp
