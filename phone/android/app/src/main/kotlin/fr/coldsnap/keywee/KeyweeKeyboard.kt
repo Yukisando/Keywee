@@ -208,8 +208,19 @@ class KeyweeKeyboard : InputMethodService() {
         val lang = force ?: if (words >= 2) (if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US") else last
         dictLang = lang
         val both = arrayListOf(lang, if (lang == "fr-FR") "en-US" else "fr-FR")
-        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+        // Android's on-device recognizer (Android System Intelligence) is the one that hears French and English in the
+        // same session and follows a switch mid-sentence; Google's online one keeps to the language asked for.
+        val onDevice = !cloudDictation && android.os.Build.VERSION.SDK_INT >= 34 &&
+            android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        if (onDevice) prepareOnDevice()
+        val r = if (onDevice) android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            else android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+        android.util.Log.i("KeyweeDict", "start lang=$lang onDevice=$onDevice")
         r.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onLanguageDetection(results: android.os.Bundle) {
+                android.util.Log.i("KeyweeDict", "detected ${results.getString(android.speech.SpeechRecognizer.DETECTED_LANGUAGE)} " +
+                    "level=${results.getInt(android.speech.SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL)}")
+            }
             override fun onReadyForSpeech(params: android.os.Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -228,6 +239,16 @@ class KeyweeKeyboard : InputMethodService() {
             }
             override fun onError(error: Int) {
                 if (recognizer !== r) return // an old session, already replaced
+                android.util.Log.i("KeyweeDict", "error $error onDevice=$onDevice")
+                // the offline French or English model is missing (being downloaded): use Google's online one meanwhile
+                if (onDevice && error in setOf(android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
+                        android.speech.SpeechRecognizer.ERROR_SERVER, android.speech.SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
+                    cloudDictation = true
+                    r.destroy(); recognizer = null
+                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 200)
+                    return
+                }
                 if (error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY && retries++ < 3) {
                     r.destroy(); recognizer = null
                     main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 400)
@@ -256,6 +277,39 @@ class KeyweeKeyboard : InputMethodService() {
         dictating = true
         heard = ""
         view?.invalidate()
+    }
+
+    /** Set when the on-device recognizer can't serve French and English yet: Google's online one until the keyboard restarts. */
+    private var cloudDictation = false
+    private var onDeviceChecked = false
+
+    /** Once per keyboard: make sure the offline French and English models are on the phone, downloading the missing ones. */
+    private fun prepareOnDevice() {
+        if (onDeviceChecked || android.os.Build.VERSION.SDK_INT < 34) return
+        onDeviceChecked = true
+        try {
+            val check = android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            check.checkRecognitionSupport(intent, mainExecutor, object : android.speech.RecognitionSupportCallback {
+                override fun onSupportResult(s: android.speech.RecognitionSupport) {
+                    android.util.Log.i("KeyweeDict", "installed=${s.installedOnDeviceLanguages} pending=${s.pendingOnDeviceLanguages} " +
+                        "supported=${s.supportedOnDeviceLanguages} online=${s.onlineLanguages.size}")
+                    for (lang in listOf("fr-FR", "en-US")) {
+                        val have = (s.installedOnDeviceLanguages + s.pendingOnDeviceLanguages).any { it.equals(lang, true) }
+                        if (!have && s.supportedOnDeviceLanguages.any { it.equals(lang, true) }) {
+                            android.util.Log.i("KeyweeDict", "downloading $lang")
+                            check.triggerModelDownload(android.content.Intent(intent).putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang))
+                        }
+                    }
+                    main.postDelayed({ check.destroy() }, 2000)
+                }
+                override fun onError(error: Int) {
+                    android.util.Log.i("KeyweeDict", "support check error $error")
+                    check.destroy()
+                }
+            })
+        } catch (e: Exception) { android.util.Log.i("KeyweeDict", "support check failed: $e") }
     }
 
     private fun endDictation() {
@@ -315,7 +369,7 @@ class KeyweeKeyboard : InputMethodService() {
         val ic = currentInputConnection ?: return false
         val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return false
         val word = currentWord(before)
-        if (word.length < 2 || decoder.known(word, mine)) return false
+        if (word.length < 2) return false
         if (word.drop(1).any { it.isUpperCase() } && !word.all { it.isUpperCase() }) return false // iPhone, McDo: left alone
         val head = before.substring(0, before.length - word.length)
         if (head.endsWith("'") || head.endsWith("’")) {
@@ -325,8 +379,10 @@ class KeyweeKeyboard : InputMethodService() {
             val el = token.lowercase().substringBefore('\'').substringBefore('’')
             if (el !in setOf("d", "l", "j", "n", "s", "qu", "m", "t", "c", "jusqu", "lorsqu", "puisqu")) return false
         }
-        val (centers, sx, sy) = v.aimCenters()
-        val fix = decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, decoder.frenchWeight(head)) ?: return false
+        val french = decoder.frenchWeight(head)
+        val fix = if (word.lowercase() in mine) return false
+            else if (decoder.known(word, mine)) decoder.accentFix(word, french) ?: return false
+            else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, french) ?: return false }
         ic.beginBatchEdit()
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText("$fix ", 1)

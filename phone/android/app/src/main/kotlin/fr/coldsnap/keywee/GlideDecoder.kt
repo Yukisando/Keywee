@@ -33,6 +33,8 @@ class GlideDecoder(context: Context) {
     private var cumFr = DoubleArray(1)
     private var cumEn = DoubleArray(1)
     private val byLen = HashMap<Int, MutableList<Word>>()
+    // words written with accents or an apostrophe (déjà, c'est), by the letters they are tapped with (deja, cest)
+    private val dressed = HashMap<String, MutableList<Word>>()
     @Volatile var ready = false; private set
 
     init {
@@ -47,6 +49,7 @@ class GlideDecoder(context: Context) {
                         val word = Word(w, keysOf(w), (parts[1].toFloatOrNull() ?: 0f) / 10f, (parts[2].toFloatOrNull() ?: 0f) / 10f)
                         byText[w] = word
                         if (word.plain.isNotEmpty()) byLen.getOrPut(word.plain.length) { ArrayList() }.add(word)
+                        if (word.plain.isNotEmpty() && word.plain != w) dressed.getOrPut(word.plain) { ArrayList() }.add(word)
                         if (word.keys.length < 2) continue
                         buckets.getOrPut(bucket(word.keys.first(), word.keys.last())) { ArrayList() }.add(word)
                     }
@@ -213,6 +216,19 @@ class GlideDecoder(context: Context) {
 
     /** Is [w] a word Keywee knows (the list, or one you kept by undoing a correction)? */
     fun known(w: String, mine: Set<String>) = w.lowercase().let { it in byText || it in mine }
+
+    /**
+     * A word typed without its accents or apostrophe that the list knows anyway (subtitles are full of "deja",
+     * "tres", "cest") becomes its written form when that form is far more common for what you are writing:
+     * deja → déjà, cest → c'est, but "ou" stays (où is not much more common) and "role" stays in English.
+     */
+    fun accentFix(typed: String, french: Float): String? {
+        if (!ready) return null
+        val w = byText[typed.lowercase()] ?: return null
+        if (w.plain != w.text) return null // already written with its accents
+        val best = dressed[w.plain]?.maxByOrNull { it.freq(french) } ?: return null
+        return if (best.freq(french) - w.freq(french) >= 2f) finish(best.text, typed) else null
+    }
 
     private fun lowerBound(key: String): Int {
         var lo = 0; var hi = sorted.size
