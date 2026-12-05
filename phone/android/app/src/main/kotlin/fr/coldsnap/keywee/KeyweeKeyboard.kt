@@ -107,7 +107,7 @@ class KeyweeKeyboard : InputMethodService() {
         super.onStartInputView(info, restarting)
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
-        view?.start(if (numeric) 1 else 0, enterLabel(info))
+        view?.start(if (numeric) KeyboardView.NUM else 0, enterLabel(info))
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         // passwords, e-mail addresses and links are typed exactly as tapped
         smart = cls == InputType.TYPE_CLASS_TEXT && variation !in setOf(InputType.TYPE_TEXT_VARIATION_PASSWORD,
