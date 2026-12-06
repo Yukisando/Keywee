@@ -282,8 +282,37 @@ class GlideDecoder(context: Context) {
             for (i in 0 until n) { cost += d(i, w.plain[i]); if (bonus - cost < bestScore) break }
             if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w }
         }
+        // two words run together: a letter above the space bar hit instead of it ("bonjournca" → "bonjour ça"),
+        // or the space missed altogether ("thankyou" → "thank you"). Both halves must be words as typed.
+        var split: String? = null
+        if (n >= 4) {
+            fun word(from: Int, to: Int): Word? {
+                if (to - from < 1) return null
+                val pl = p.substring(from, to)
+                if (pl.length == 1 && pl !in setOf("a", "y")) return null // à, y; not stray single letters
+                val w = listOfNotNull(byText[pl]).plus(dressed[pl].orEmpty()).maxByOrNull { it.freq(french) } ?: return null
+                return w.takeIf { it.freq(french) >= 5f }
+            }
+            fun kept(skip: Int) = (0 until n).filter { it != skip }.sumOf { d(it, p[it]).toDouble() }.toFloat()
+            for (i in 1 until n - 1) {
+                // a tap on the space bar's row of letters, low on its key, may have been meant for space
+                if (p[i] !in "xcvbnm") continue
+                val c = centers[p[i]] ?: continue
+                val down = ((taps[i].y - c.y) / sy).coerceIn(0f, 0.5f)
+                val l = word(0, i) ?: continue
+                val r = word(i + 1, n) ?: continue
+                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(i) - (1.4f - 1.6f * down)
+                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
+            }
+            if (n >= 6) for (i in 2..n - 2) {
+                val l = word(0, i) ?: continue
+                val r = word(i, n) ?: continue
+                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(-1) - 2f
+                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
+            }
+        }
         // one letter too many (a stray tap), or one missing: only for longer words
-        if (n < 5) return finish(best?.text, typed)
+        if (n < 5) return finish(best?.text ?: split, typed)
         for (w in byLen[n - 1].orEmpty()) {
             val bonus = 0.8f * w.freq(french) - 3f
             if (bonus < bestScore) continue
@@ -306,7 +335,7 @@ class GlideDecoder(context: Context) {
             }
             if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
         }
-        return finish(best?.text, typed)
+        return finish(best?.text ?: split, typed)
     }
 
     private fun finish(fix: String?, typed: String): String? {
