@@ -174,27 +174,10 @@ class KeyweeKeyboard : InputMethodService() {
     /** What has been heard so far, shown in the top row while you speak. */
     var heard = ""; private set
 
+    /** Tap: listen to one stretch of speech, written when you pause. Tap again to stop early. */
     fun toggleDictation() {
-        if (dictating) { userStop = true; if (recognizer == null) endDictation() else recognizer?.stopListening() }
-        else { retries = 0; quiet = 0; reconnects = 0; userStop = false; cloudDictation = false; startDictation() }
-    }
-    /** You tapped the mic to stop: the next result ends dictation. Until then it keeps listening, sentence after sentence. */
-    private var userStop = false
-    /** Pauses in a row with nothing said: after a few, dictation stops by itself. */
-    private var quiet = 0
-    private var reconnects = 0
-    /** A stretch is being ended because you changed language. */
-    private var switching = false
-    /** The longest partial result of this session: a final result that dropped words (a language switch) loses to it. */
-    private var partial = ""
-
-    /** One stretch of speech is done: write it, and listen again unless you stopped. */
-    private fun nextSegment(r: android.speech.SpeechRecognizer) {
-        r.destroy(); recognizer = null
-        if (userStop) { endDictation(); return }
-        heard = ""; switching = false; view?.invalidate()
-        // the microphone takes a moment to be free again: too soon and the next session fails (error 3)
-        main.postDelayed({ if (dictating && recognizer == null && !userStop) startDictation(dictLang) }, 250)
+        if (dictating) { if (recognizer == null) endDictation() else recognizer?.stopListening() }
+        else { retries = 0; cloudDictation = false; startDictation() }
     }
     private var retries = 0
 
@@ -229,36 +212,19 @@ class KeyweeKeyboard : InputMethodService() {
         val lang = force ?: if (words >= 2) (if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US") else last
         dictLang = lang
         val both = arrayListOf(lang, if (lang == "fr-FR") "en-US" else "fr-FR")
-        // Android's on-device recognizer (Android System Intelligence) is the one that hears French and English in the
-        // same session and follows a switch mid-sentence; Google's online one keeps to the language asked for.
+        // With French and English offline, Android's on-device recognizer hears whichever you speak (one language per
+        // stretch); Google's online one keeps to the language asked for, so it comes with the FR/EN button.
         // First time: look which offline languages the phone has (and fetch the missing ones), then listen.
         if (offline == null && android.os.Build.VERSION.SDK_INT >= 34 && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             dictating = true; heard = ""; view?.invalidate()
-            checkOffline { if (dictating && recognizer == null) startDictation(force) }
+            // a moment after the check lets go of the speech service, else the first session is cut off (error 11)
+            checkOffline { main.postDelayed({ if (dictating && recognizer == null) startDictation(force) }, 300) }
             return
         }
         val onDevice = bilingual
         val r = if (onDevice) android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             else android.speech.SpeechRecognizer.createSpeechRecognizer(this)
-        android.util.Log.i("KeyweeDict", "start lang=$lang onDevice=$onDevice")
         r.setRecognitionListener(object : android.speech.RecognitionListener {
-            override fun onLanguageDetection(results: android.os.Bundle) {
-                val l = results.getString(android.speech.SpeechRecognizer.DETECTED_LANGUAGE).orEmpty()
-                val level = results.getInt(android.speech.SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL)
-                android.util.Log.i("KeyweeDict", "detected $l level=$level")
-                // the next stretch of speech starts in the language you were last sure to be speaking
-                if (level >= android.speech.SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL_CONFIDENT) {
-                    val now = if (l.startsWith("fr")) "fr-FR" else "en-US"
-                    // you changed language mid-stretch: the recognizer would drop it, so end this stretch and
-                    // listen again in the new language (the first second of the switch can be lost)
-                    if (now != lang && recognizer === r && !switching) {
-                        switching = true
-                        android.util.Log.i("KeyweeDict", "switch to $now")
-                        r.stopListening()
-                    }
-                    dictLang = now
-                }
-            }
             override fun onReadyForSpeech(params: android.os.Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -266,53 +232,32 @@ class KeyweeKeyboard : InputMethodService() {
             override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
             override fun onPartialResults(b: android.os.Bundle?) {
                 if (recognizer !== r) return // an old session, already replaced
-                b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let {
-                    android.util.Log.i("KeyweeDict", "partial: $it")
-                    heard = it
-                    if (it.length >= partial.length) partial = it
-                    view?.invalidate()
-                }
+                b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { heard = it; view?.invalidate() }
             }
-            override fun onEndOfSpeech() { android.util.Log.i("KeyweeDict", "end of speech") }
+            override fun onEndOfSpeech() {}
             override fun onResults(b: android.os.Bundle?) {
                 if (recognizer !== r) return // an old session, already replaced
-                var said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                android.util.Log.i("KeyweeDict", "final: $said (longest partial: $partial)")
-                // the final result can drop what came after a language switch: keep the partial that had it
-                if (partial.trim().length > said.length + 3 && partial.trim().startsWith(said.take(8))) said = partial.trim()
-                partial = ""
-                if (said.isNotBlank()) { quiet = 0; retries = 0; commitDictation(said) }
-                nextSegment(r)
+                val said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                endDictation()
+                if (said.isNotBlank()) commitDictation(said)
             }
             override fun onError(error: Int) {
                 if (recognizer !== r) return // an old session, already replaced
                 android.util.Log.i("KeyweeDict", "error $error onDevice=$onDevice")
-                // the offline French or English model is missing (being downloaded): use Google's online one meanwhile
-                // the recognizer service was restarted (it happens after an update): bind to it again, twice at most
-                if (onDevice && error == android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED && reconnects++ < 2) {
+                // a hiccup (the speech service restarting, the mic not free yet): try again, a few times at most
+                if (error in setOf(android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED, android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        android.speech.SpeechRecognizer.ERROR_AUDIO) && retries++ < 3) {
                     r.destroy(); recognizer = null
-                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 300)
+                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 400)
                     return
                 }
+                // the offline French or English can't be used: Google's online one, with the FR/EN button
                 if (onDevice && error in setOf(android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                         android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
                         android.speech.SpeechRecognizer.ERROR_SERVER, android.speech.SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
                     cloudDictation = true
                     r.destroy(); recognizer = null
                     main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 200)
-                    return
-                }
-                // a pause with nothing said: keep listening a little while, unless you stopped
-                if ((error == android.speech.SpeechRecognizer.ERROR_NO_MATCH || error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                        !userStop && ++quiet < 3) {
-                    if (partial.isNotBlank()) { commitDictation(partial.trim()); partial = ""; quiet = 0 }
-                    nextSegment(r)
-                    return
-                }
-                if ((error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == android.speech.SpeechRecognizer.ERROR_AUDIO) &&
-                        !userStop && retries++ < 3) {
-                    r.destroy(); recognizer = null
-                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 400)
                     return
                 }
                 endDictation()
@@ -327,7 +272,7 @@ class KeyweeKeyboard : InputMethodService() {
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang)
             .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             .apply {
-                // Android 14+: let the recognizer hear French or English, and follow you if you change mid-way
+                // Android 14+: let the recognizer hear French or English
                 if (android.os.Build.VERSION.SDK_INT >= 34) {
                     putExtra(android.speech.RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, both)
@@ -340,7 +285,7 @@ class KeyweeKeyboard : InputMethodService() {
         view?.invalidate()
     }
 
-    /** Set when the on-device recognizer failed: Google's online one until the keyboard restarts. */
+    /** Set when the on-device recognizer failed: Google's online one until the keyboard is made again. */
     private var cloudDictation = false
     /** The languages the on-device recognizer has offline (lower case), null until looked at. */
     private var offline: Set<String>? = null
@@ -349,7 +294,7 @@ class KeyweeKeyboard : InputMethodService() {
     var dictNote = ""; private set
     private var downloader: android.speech.SpeechRecognizer? = null
 
-    /** Both French and English are offline: dictation hears either and follows a switch, no FR/EN button needed. */
+    /** Both French and English are offline: dictation hears either, no FR/EN button needed. */
     val bilingual get() = !cloudDictation && offline.let { it != null && "fr-fr" in it && "en-us" in it }
 
     private fun offlineIntent(lang: String? = null) = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -365,8 +310,6 @@ class KeyweeKeyboard : InputMethodService() {
         if (check == null) { checking = false; offline = emptySet(); then(); return }
         check.checkRecognitionSupport(offlineIntent(), mainExecutor, object : android.speech.RecognitionSupportCallback {
             override fun onSupportResult(s: android.speech.RecognitionSupport) {
-                android.util.Log.i("KeyweeDict", "installed=${s.installedOnDeviceLanguages} pending=${s.pendingOnDeviceLanguages} " +
-                    "supported=${s.supportedOnDeviceLanguages}")
                 check.destroy(); checking = false
                 offline = s.installedOnDeviceLanguages.map { it.lowercase() }.toSet()
                 val pending = s.pendingOnDeviceLanguages.map { it.lowercase() }
@@ -376,7 +319,6 @@ class KeyweeKeyboard : InputMethodService() {
                 then()
             }
             override fun onError(error: Int) {
-                android.util.Log.i("KeyweeDict", "support check error $error")
                 check.destroy(); checking = false
                 offline = emptySet()
                 then()
@@ -391,24 +333,21 @@ class KeyweeKeyboard : InputMethodService() {
         val name = if (lang.startsWith("fr")) "French" else "English"
         val d = downloader ?: try { android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this) } catch (_: Exception) { return }
         downloader = d
-        android.util.Log.i("KeyweeDict", "downloading $lang")
         dictNote = "getting $name ready"
         view?.invalidate()
         fun next() { dictNote = ""; view?.invalidate(); if (langs.size > 1) fetch(langs.drop(1)) else { d.destroy(); downloader = null } }
         d.triggerModelDownload(offlineIntent(lang), mainExecutor, object : android.speech.ModelDownloadListener {
             override fun onProgress(completedPercent: Int) { dictNote = "getting $name ready $completedPercent%"; view?.invalidate() }
             override fun onSuccess() {
-                android.util.Log.i("KeyweeDict", "downloaded $lang")
                 offline = offline.orEmpty() + lang.lowercase()
                 next()
             }
-            override fun onScheduled() { android.util.Log.i("KeyweeDict", "scheduled $lang"); next() }
-            override fun onError(error: Int) { android.util.Log.i("KeyweeDict", "download $lang error $error"); next() }
+            override fun onScheduled() { next() }
+            override fun onError(error: Int) { next() }
         })
     }
 
     private fun endDictation() {
-        partial = ""
         recognizer?.destroy()
         recognizer = null
         dictating = false
