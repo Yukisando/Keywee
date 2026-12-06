@@ -17,8 +17,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
       - name: Check the version matches the tag
@@ -29,7 +29,7 @@ jobs:
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::Keywee.csproj says $v, tag is $GITHUB_REF_NAME"; exit 1; }
       - name: Publish
         run: dotnet publish Keywee.csproj -c Release -r win-x64 -o publish
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: publish/Keywee.exe
@@ -40,14 +40,14 @@ jobs:
       run:
         working-directory: phone
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.47.4" # same as the dev PC: a newer stable can demand a newer Android Gradle Plugin
+          flutter-version: "3.50.2" # keep in step with the dev PC: always the latest stable
           channel: stable
           cache: true
       - name: Build release APK
@@ -68,7 +68,7 @@ jobs:
           export KEYWEE_KEYSTORE_FILE="$RUNNER_TEMP/keywee.jks"
           flutter build apk --release --build-name "$v" --build-number "$code" --target-platform android-arm64,android-arm
           cp build/app/outputs/flutter-apk/app-release.apk ../keywee.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: keywee.apk
@@ -78,10 +78,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - name: Publish the release

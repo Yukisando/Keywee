@@ -107,7 +107,7 @@ class KeyweeKeyboard : InputMethodService() {
         super.onStartInputView(info, restarting)
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME
-        view?.start(if (numeric) 1 else 0, enterLabel(info))
+        view?.start(if (numeric) KeyboardView.NUM else 0, enterLabel(info))
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         // passwords, e-mail addresses and links are typed exactly as tapped
         smart = cls == InputType.TYPE_CLASS_TEXT && variation !in setOf(InputType.TYPE_TEXT_VARIATION_PASSWORD,
@@ -174,7 +174,11 @@ class KeyweeKeyboard : InputMethodService() {
     /** What has been heard so far, shown in the top row while you speak. */
     var heard = ""; private set
 
-    fun toggleDictation() { if (dictating) { if (recognizer == null) endDictation() else recognizer?.stopListening() } else { retries = 0; startDictation() } }
+    /** Tap: listen to one stretch of speech, written when you pause. Tap again to stop early. */
+    fun toggleDictation() {
+        if (dictating) { if (recognizer == null) endDictation() else recognizer?.stopListening() }
+        else { retries = 0; cloudDictation = false; startDictation() }
+    }
     private var retries = 0
 
     /** The language being listened for ("fr-FR" or "en-US"); the FR/EN button in the top row flips it. */
@@ -208,29 +212,52 @@ class KeyweeKeyboard : InputMethodService() {
         val lang = force ?: if (words >= 2) (if (decoder.frenchWeight(before) >= 0.5f) "fr-FR" else "en-US") else last
         dictLang = lang
         val both = arrayListOf(lang, if (lang == "fr-FR") "en-US" else "fr-FR")
-        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+        // With French and English offline, Android's on-device recognizer hears whichever you speak (one language per
+        // stretch); Google's online one keeps to the language asked for, so it comes with the FR/EN button.
+        // First time: look which offline languages the phone has (and fetch the missing ones), then listen.
+        if (offline == null && android.os.Build.VERSION.SDK_INT >= 34 && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            dictating = true; heard = ""; view?.invalidate()
+            // a moment after the check lets go of the speech service, else the first session is cut off (error 11)
+            checkOffline { main.postDelayed({ if (dictating && recognizer == null) startDictation(force) }, 300) }
+            return
+        }
+        val onDevice = bilingual
+        val r = if (onDevice) android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            else android.speech.SpeechRecognizer.createSpeechRecognizer(this)
         r.setRecognitionListener(object : android.speech.RecognitionListener {
             override fun onReadyForSpeech(params: android.os.Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
             override fun onPartialResults(b: android.os.Bundle?) {
                 if (recognizer !== r) return // an old session, already replaced
                 b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { heard = it; view?.invalidate() }
             }
+            override fun onEndOfSpeech() {}
             override fun onResults(b: android.os.Bundle?) {
                 if (recognizer !== r) return // an old session, already replaced
-                val said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                val said = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                 endDictation()
-                if (said.isNotBlank()) commitDictation(said.trim())
+                if (said.isNotBlank()) commitDictation(said)
             }
             override fun onError(error: Int) {
                 if (recognizer !== r) return // an old session, already replaced
-                if (error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY && retries++ < 3) {
+                android.util.Log.i("KeyweeDict", "error $error onDevice=$onDevice")
+                // a hiccup (the speech service restarting, the mic not free yet): try again, a few times at most
+                if (error in setOf(android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED, android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        android.speech.SpeechRecognizer.ERROR_AUDIO) && retries++ < 3) {
                     r.destroy(); recognizer = null
                     main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 400)
+                    return
+                }
+                // the offline French or English can't be used: Google's online one, with the FR/EN button
+                if (onDevice && error in setOf(android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
+                        android.speech.SpeechRecognizer.ERROR_SERVER, android.speech.SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
+                    cloudDictation = true
+                    r.destroy(); recognizer = null
+                    main.postDelayed({ if (dictating && recognizer == null) startDictation(dictLang) }, 200)
                     return
                 }
                 endDictation()
@@ -245,7 +272,7 @@ class KeyweeKeyboard : InputMethodService() {
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang)
             .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             .apply {
-                // Android 14+: let the recognizer hear French or English, and follow you if you change mid-way
+                // Android 14+: let the recognizer hear French or English
                 if (android.os.Build.VERSION.SDK_INT >= 34) {
                     putExtra(android.speech.RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, both)
@@ -256,6 +283,68 @@ class KeyweeKeyboard : InputMethodService() {
         dictating = true
         heard = ""
         view?.invalidate()
+    }
+
+    /** Set when the on-device recognizer failed: Google's online one until the keyboard is made again. */
+    private var cloudDictation = false
+    /** The languages the on-device recognizer has offline (lower case), null until looked at. */
+    private var offline: Set<String>? = null
+    private var checking = false
+    /** A model being fetched for dictation, shown in the top row while listening. */
+    var dictNote = ""; private set
+    private var downloader: android.speech.SpeechRecognizer? = null
+
+    /** Both French and English are offline: dictation hears either, no FR/EN button needed. */
+    val bilingual get() = !cloudDictation && offline.let { it != null && "fr-fr" in it && "en-us" in it }
+
+    private fun offlineIntent(lang: String? = null) = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .apply { if (lang != null) putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang) }
+
+    /** Which offline languages the phone has; fetches French and English in the background when one is missing. */
+    @android.annotation.TargetApi(34)
+    private fun checkOffline(then: () -> Unit) {
+        if (checking) return
+        checking = true
+        val check = try { android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this) } catch (_: Exception) { null }
+        if (check == null) { checking = false; offline = emptySet(); then(); return }
+        check.checkRecognitionSupport(offlineIntent(), mainExecutor, object : android.speech.RecognitionSupportCallback {
+            override fun onSupportResult(s: android.speech.RecognitionSupport) {
+                check.destroy(); checking = false
+                offline = s.installedOnDeviceLanguages.map { it.lowercase() }.toSet()
+                val pending = s.pendingOnDeviceLanguages.map { it.lowercase() }
+                val missing = listOf("fr-FR", "en-US").filter { l ->
+                    l.lowercase() !in offline!! && l.lowercase() !in pending && s.supportedOnDeviceLanguages.any { it.equals(l, true) } }
+                if (missing.isNotEmpty()) fetch(missing)
+                then()
+            }
+            override fun onError(error: Int) {
+                check.destroy(); checking = false
+                offline = emptySet()
+                then()
+            }
+        })
+    }
+
+    /** Downloads offline languages one after the other, quietly (no dialog over the keyboard); Google's online one serves meanwhile. */
+    @android.annotation.TargetApi(34)
+    private fun fetch(langs: List<String>) {
+        val lang = langs.firstOrNull() ?: return
+        val name = if (lang.startsWith("fr")) "French" else "English"
+        val d = downloader ?: try { android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this) } catch (_: Exception) { return }
+        downloader = d
+        dictNote = "getting $name ready"
+        view?.invalidate()
+        fun next() { dictNote = ""; view?.invalidate(); if (langs.size > 1) fetch(langs.drop(1)) else { d.destroy(); downloader = null } }
+        d.triggerModelDownload(offlineIntent(lang), mainExecutor, object : android.speech.ModelDownloadListener {
+            override fun onProgress(completedPercent: Int) { dictNote = "getting $name ready $completedPercent%"; view?.invalidate() }
+            override fun onSuccess() {
+                offline = offline.orEmpty() + lang.lowercase()
+                next()
+            }
+            override fun onScheduled() { next() }
+            override fun onError(error: Int) { next() }
+        })
     }
 
     private fun endDictation() {
@@ -315,7 +404,7 @@ class KeyweeKeyboard : InputMethodService() {
         val ic = currentInputConnection ?: return false
         val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return false
         val word = currentWord(before)
-        if (word.length < 2 || decoder.known(word, mine)) return false
+        if (word.length < 2) return false
         if (word.drop(1).any { it.isUpperCase() } && !word.all { it.isUpperCase() }) return false // iPhone, McDo: left alone
         val head = before.substring(0, before.length - word.length)
         if (head.endsWith("'") || head.endsWith("’")) {
@@ -325,8 +414,10 @@ class KeyweeKeyboard : InputMethodService() {
             val el = token.lowercase().substringBefore('\'').substringBefore('’')
             if (el !in setOf("d", "l", "j", "n", "s", "qu", "m", "t", "c", "jusqu", "lorsqu", "puisqu")) return false
         }
-        val (centers, sx, sy) = v.aimCenters()
-        val fix = decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, decoder.frenchWeight(head)) ?: return false
+        val french = decoder.frenchWeight(head)
+        val fix = if (word.lowercase() in mine) return false
+            else if (decoder.known(word, mine)) decoder.accentFix(word, french) ?: return false
+            else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, french) ?: return false }
         ic.beginBatchEdit()
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText("$fix ", 1)
@@ -443,7 +534,6 @@ class KeyweeKeyboard : InputMethodService() {
         swipeAnchor = -1
     }
 
-    fun moveCursorV(dir: Int) { if (draft == null) sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN) }
 
     fun moveCursor(dir: Int) = if (draft != null) Unit else sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
 

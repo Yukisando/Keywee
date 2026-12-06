@@ -33,6 +33,8 @@ class GlideDecoder(context: Context) {
     private var cumFr = DoubleArray(1)
     private var cumEn = DoubleArray(1)
     private val byLen = HashMap<Int, MutableList<Word>>()
+    // words written with accents or an apostrophe (déjà, c'est), by the letters they are tapped with (deja, cest)
+    private val dressed = HashMap<String, MutableList<Word>>()
     @Volatile var ready = false; private set
 
     init {
@@ -47,6 +49,7 @@ class GlideDecoder(context: Context) {
                         val word = Word(w, keysOf(w), (parts[1].toFloatOrNull() ?: 0f) / 10f, (parts[2].toFloatOrNull() ?: 0f) / 10f)
                         byText[w] = word
                         if (word.plain.isNotEmpty()) byLen.getOrPut(word.plain.length) { ArrayList() }.add(word)
+                        if (word.plain.isNotEmpty() && word.plain != w) dressed.getOrPut(word.plain) { ArrayList() }.add(word)
                         if (word.keys.length < 2) continue
                         buckets.getOrPut(bucket(word.keys.first(), word.keys.last())) { ArrayList() }.add(word)
                     }
@@ -214,6 +217,19 @@ class GlideDecoder(context: Context) {
     /** Is [w] a word Keywee knows (the list, or one you kept by undoing a correction)? */
     fun known(w: String, mine: Set<String>) = w.lowercase().let { it in byText || it in mine }
 
+    /**
+     * A word typed without its accents or apostrophe that the list knows anyway (subtitles are full of "deja",
+     * "tres", "cest") becomes its written form when that form is far more common for what you are writing:
+     * deja → déjà, cest → c'est, but "ou" stays (où is not much more common) and "role" stays in English.
+     */
+    fun accentFix(typed: String, french: Float): String? {
+        if (!ready) return null
+        val w = byText[typed.lowercase()] ?: return null
+        if (w.plain != w.text) return null // already written with its accents
+        val best = dressed[w.plain]?.maxByOrNull { it.freq(french) } ?: return null
+        return if (best.freq(french) - w.freq(french) >= 2f) finish(best.text, typed) else null
+    }
+
     private fun lowerBound(key: String): Int {
         var lo = 0; var hi = sorted.size
         while (lo < hi) { val m = (lo + hi) ushr 1; if (sorted[m].plain < key) lo = m + 1 else hi = m }
@@ -266,8 +282,37 @@ class GlideDecoder(context: Context) {
             for (i in 0 until n) { cost += d(i, w.plain[i]); if (bonus - cost < bestScore) break }
             if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w }
         }
+        // two words run together: a letter above the space bar hit instead of it ("bonjournca" → "bonjour ça"),
+        // or the space missed altogether ("thankyou" → "thank you"). Both halves must be words as typed.
+        var split: String? = null
+        if (n >= 4) {
+            fun word(from: Int, to: Int): Word? {
+                if (to - from < 1) return null
+                val pl = p.substring(from, to)
+                if (pl.length == 1 && pl !in setOf("a", "y")) return null // à, y; not stray single letters
+                val w = listOfNotNull(byText[pl]).plus(dressed[pl].orEmpty()).maxByOrNull { it.freq(french) } ?: return null
+                return w.takeIf { it.freq(french) >= 5f }
+            }
+            fun kept(skip: Int) = (0 until n).filter { it != skip }.sumOf { d(it, p[it]).toDouble() }.toFloat()
+            for (i in 1 until n - 1) {
+                // a tap on the space bar's row of letters, low on its key, may have been meant for space
+                if (p[i] !in "xcvbnm") continue
+                val c = centers[p[i]] ?: continue
+                val down = ((taps[i].y - c.y) / sy).coerceIn(0f, 0.5f)
+                val l = word(0, i) ?: continue
+                val r = word(i + 1, n) ?: continue
+                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(i) - (1.4f - 1.6f * down)
+                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
+            }
+            if (n >= 6) for (i in 2..n - 2) {
+                val l = word(0, i) ?: continue
+                val r = word(i, n) ?: continue
+                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(-1) - 2f
+                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
+            }
+        }
         // one letter too many (a stray tap), or one missing: only for longer words
-        if (n < 5) return finish(best?.text, typed)
+        if (n < 5) return finish(best?.text ?: split, typed)
         for (w in byLen[n - 1].orEmpty()) {
             val bonus = 0.8f * w.freq(french) - 3f
             if (bonus < bestScore) continue
@@ -290,7 +335,7 @@ class GlideDecoder(context: Context) {
             }
             if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
         }
-        return finish(best?.text, typed)
+        return finish(best?.text ?: split, typed)
     }
 
     private fun finish(fix: String?, typed: String): String? {
