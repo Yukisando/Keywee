@@ -81,6 +81,11 @@ class PcStore(context: Context) {
         get() = prefs.getFloat("holdDelay", 180f).toDouble()
         set(v) = prefs.edit().putFloat("holdDelay", v.toFloat()).apply()
 
+    /** Air in dp between the Keywee keyboard's bottom row and the gesture bar. */
+    var kbLift: Double
+        get() = prefs.getFloat("kbLift", 8f).toDouble()
+        set(v) = prefs.edit().putFloat("kbLift", v.toFloat()).apply()
+
     var naturalScroll: Boolean
         get() = prefs.getBoolean("natural", true)
         set(v) = prefs.edit().putBoolean("natural", v).apply()

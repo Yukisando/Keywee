@@ -39,9 +39,11 @@ class Core {
   static Future<String?> pairQr(String payload) => _m.invokeMethod<String>('pairQr', {'payload': payload});
   static Future<String?> pairManual(String name, String host, String passphrase, {int? port}) =>
       _m.invokeMethod<String>('pairManual', {'name': name, 'host': host, 'passphrase': passphrase, 'port': port});
-  static void settings({double? speed, bool? natural, bool? boot, double? keyVibration, double? holdDelay}) =>
-      _m.invokeMethod('settings',
-          {'speed': speed, 'natural': natural, 'boot': boot, 'keyVibration': keyVibration, 'holdDelay': holdDelay});
+  static void settings({double? speed, bool? natural, bool? boot, double? keyVibration, double? holdDelay, double? kbLift}) =>
+      _m.invokeMethod('settings', {
+        'speed': speed, 'natural': natural, 'boot': boot, 'keyVibration': keyVibration, 'holdDelay': holdDelay,
+        'kbLift': kbLift,
+      });
   static void forgetTyping() => _m.invokeMethod('forgetTyping');
   static void buzz(double level) => _m.invokeMethod('buzz', {'level': level});
   static void open(String url) => _m.invokeMethod('open', {'url': url});
@@ -93,7 +95,7 @@ class AppState {
   final List<PcInfo> pcs;
   final List<FoundPc> found;
   final String? clip;
-  final double speed, keyVibration, holdDelay;
+  final double speed, keyVibration, holdDelay, kbLift;
   final bool openSettings; // the keyboard's cogwheel asked for Settings
   final bool natural, boot;
   final UpdateInfo update;
@@ -101,7 +103,7 @@ class AppState {
   final List<String> shortcuts;
 
   AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard, this.shortcuts,
-      [this.keyVibration = 0.35, this.holdDelay = 180, this.openSettings = false]);
+      [this.keyVibration = 0.35, this.holdDelay = 180, this.openSettings = false, this.kbLift = 8]);
 
   static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off', const []);
 
@@ -126,6 +128,7 @@ class AppState {
       ((j['keyVibration'] ?? 0.35) as num).toDouble(),
       ((j['holdDelay'] ?? 180) as num).toDouble(),
       (j['openSettings'] ?? false) as bool,
+      ((j['kbLift'] ?? 8) as num).toDouble(),
     );
   }
 }
