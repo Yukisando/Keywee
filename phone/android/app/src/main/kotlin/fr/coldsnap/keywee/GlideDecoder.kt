@@ -325,31 +325,48 @@ class GlideDecoder(context: Context) {
             }
             walk(0, Float.MAX_VALUE, 0f, 0f)
         }
-        // one letter too many (a stray tap), or one missing: only for longer words
+        // Longer words: several slips at once, like Gboard ("atenzik" → "attention": a doubled letter and the last one
+        // never tapped, two near misses). A weighted edit distance against words one letter shorter (two from 8
+        // letters) to two longer. Tuned offline against typos and names that must stay (2026-12-07).
         if (n < 5) return finish(best?.text ?: split, typed)
-        for (w in byLen[n - 1].orEmpty()) {
-            val bonus = 0.8f * w.freq(french) - 3f
-            if (bonus < bestScore) continue
-            var minCost = Float.MAX_VALUE
-            for (skip in 0 until n) {
-                var cost = 0f; var j = 0
-                for (i in 0 until n) { if (i == skip) continue; cost += d(i, w.plain[j++]); if (cost > minCost) break }
-                if (cost < minCost) minCost = cost
-            }
-            if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
-        }
-        for (w in byLen[n + 1].orEmpty()) {
-            val bonus = 0.8f * w.freq(french) - 3f
-            if (bonus < bestScore) continue
-            var minCost = Float.MAX_VALUE
-            for (gap in 0..n) {
-                var cost = 0f; var j = 0
-                for (i in 0 until n) { if (j == gap) j++; cost += d(i, w.plain[j++]); if (cost > minCost) break }
-                if (cost < minCost) minCost = cost
-            }
-            if (bonus - minCost > bestScore) { bestScore = bonus - minCost; best = w }
+        // a long string Keywee doesn't know is more likely a typo than meant
+        bestScore -= 0.6f * (n - 5)
+        val first = p[0]
+        for (len in (if (n >= 8) n - 2 else n - 1)..n + 2) for (w in byLen[len].orEmpty()) {
+            if (w.plain[0] != first && d(0, w.plain[0]) > 2.6f) continue // the first letter, or its neighbour
+            // very common words (vous, dire) must not swallow anything by sheer frequency
+            val bonus = 0.8f * minOf(w.freq(french), 8.5f)
+            if (bonus <= bestScore) continue
+            val cost = align(w.plain, n, ::d, first)
+            if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w; split = null }
         }
         return finish(best?.text ?: split, typed)
+    }
+
+    /**
+     * What it costs to have typed the [n] taps (aim cost [d]) when you meant [w]: near misses cost by distance, a letter
+     * never tapped 1.4 (0.3 when it doubles the one before: atention), a stray tap 1.8 (0.3 when it repeats the
+     * last letter), two letters swapped 0.8. The first letter is never dropped or added, and costs 1 more if it
+     * differs.
+     */
+    private fun align(w: String, n: Int, d: (Int, Char) -> Float, first: Char): Float {
+        val m = w.length
+        val inf = Float.MAX_VALUE / 4
+        val sub = { i: Int, j: Int -> minOf(0.55f * d(i, w[j]), 2.4f) }
+        val D = Array(n + 1) { FloatArray(m + 1) { inf } }
+        D[1][1] = sub(0, 0) + if (w[0] != first) 1f else 0f
+        for (i in 1..n) {
+            for (j in 1..m) {
+                val v = D[i][j]
+                if (v >= inf) continue
+                if (i < n && j < m) D[i + 1][j + 1] = minOf(D[i + 1][j + 1], v + sub(i, j))
+                if (j < m) D[i][j + 1] = minOf(D[i][j + 1], v + if (w[j] == w[j - 1]) 0.3f else 1.4f)
+                if (i < n) D[i + 1][j] = minOf(D[i + 1][j], v + if (d(i, w[j - 1]) < 0.6f && d(i - 1, w[j - 1]) < 0.6f) 0.3f else 1.8f)
+                if (i + 1 < n && j + 1 < m && w[j] != w[j + 1])
+                    D[i + 2][j + 2] = minOf(D[i + 2][j + 2], v + 0.8f + sub(i, j + 1) + sub(i + 1, j))
+            }
+        }
+        return D[n][m]
     }
 
     private fun finish(fix: String?, typed: String): String? {

@@ -153,6 +153,7 @@ class MainActivity : FlutterActivity() {
                     call.argument<Boolean>("boot")?.let { Hub.store.startOnBoot = it }
                     call.argument<Double>("keyVibration")?.let { Hub.store.keyVibration = it }
                     call.argument<Double>("holdDelay")?.let { Hub.store.holdDelay = it }
+                    call.argument<Double>("kbLift")?.let { Hub.store.kbLift = it }
                     Hub.changed()
                     result.success(null)
                 }

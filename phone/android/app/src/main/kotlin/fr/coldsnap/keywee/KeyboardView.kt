@@ -110,7 +110,15 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private val padY = 5 * dp
     private val radius = 8 * dp
     private var navInset = 0
-    private val lift = 12 * dp // air between the bottom row and the gesture bar (S24: 8dp felt low, 16dp too high)
+    /** Air between the bottom row and the gesture bar, in dp (Settings > Keyboard height; default 8). */
+    private var lift = 8 * dp
+    private val prefs = context.getSharedPreferences("keywee", Context.MODE_PRIVATE)
+    // Settings' height slider moves the open keyboard while you slide (same process, so the change arrives live)
+    private val prefWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+        if (key == "kbLift") { lift = p.getFloat("kbLift", 8f).coerceIn(0f, 40f) * dp; requestLayout() }
+    }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); prefs.registerOnSharedPreferenceChangeListener(prefWatch) }
+    override fun onDetachedFromWindow() { prefs.unregisterOnSharedPreferenceChangeListener(prefWatch); super.onDetachedFromWindow() }
 
     private val font: Typeface = try {
         Typeface.createFromAsset(context.assets, "flutter_assets/assets/fonts/Cooldown-SemiBold.ttf")
@@ -144,6 +152,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val prefs = context.getSharedPreferences("keywee", Context.MODE_PRIVATE)
         tick = keyBuzz(vibrator, prefs.getFloat("keyVibration", 0.35f))
         holdMs = prefs.getFloat("holdDelay", 180f).toLong().coerceIn(80L, 800L)
+        lift = prefs.getFloat("kbLift", 8f).coerceIn(0f, 40f) * dp
         loadAim(prefs.getString("aim", null))
     }
     private fun haptic() { try { tick?.let { vibrator?.vibrate(it) } } catch (_: Exception) {} }
@@ -735,12 +744,16 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             }
             T.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
+                // a double tap locks caps whatever the first tap did (at a sentence start the keyboard is
+                // already on ONCE, so the first tap turns it off and the second must still lock)
+                val was = shift
                 shift = when {
-                    shift == Shift.OFF -> Shift.ONCE
-                    shift == Shift.ONCE && now - lastShiftTap < 350 -> Shift.LOCK
+                    was == Shift.LOCK -> Shift.OFF
+                    now - lastShiftTap < 400 -> Shift.LOCK
+                    was == Shift.OFF -> Shift.ONCE
                     else -> Shift.OFF
                 }
-                lastShiftTap = now
+                lastShiftTap = if (was == Shift.LOCK || shift == Shift.LOCK) 0L else now
                 shiftHeld = true
                 typedWhileShiftHeld = false
             }
