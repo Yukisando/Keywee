@@ -282,8 +282,9 @@ class GlideDecoder(context: Context) {
             for (i in 0 until n) { cost += d(i, w.plain[i]); if (bonus - cost < bestScore) break }
             if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w }
         }
-        // two words run together: a letter above the space bar hit instead of it ("bonjournca" → "bonjour ça"),
-        // or the space missed altogether ("thankyou" → "thank you"). Both halves must be words as typed.
+        // words run together, up to four: a letter above the space bar hit instead of it, as often as it happened
+        // ("bonjournca" → "bonjour ça", "surndenmanger" → "sur de manger"), or the space missed altogether
+        // ("thankyou" → "thank you"). Every part must be a word as typed.
         var split: String? = null
         if (n >= 4) {
             fun word(from: Int, to: Int): Word? {
@@ -293,23 +294,36 @@ class GlideDecoder(context: Context) {
                 val w = listOfNotNull(byText[pl]).plus(dressed[pl].orEmpty()).maxByOrNull { it.freq(french) } ?: return null
                 return w.takeIf { it.freq(french) >= 5f }
             }
-            fun kept(skip: Int) = (0 until n).filter { it != skip }.sumOf { d(it, p[it]).toDouble() }.toFloat()
-            for (i in 1 until n - 1) {
-                // a tap on the space bar's row of letters, low on its key, may have been meant for space
-                if (p[i] !in "xcvbnm") continue
-                val c = centers[p[i]] ?: continue
-                val down = ((taps[i].y - c.y) / sy).coerceIn(0f, 0.5f)
-                val l = word(0, i) ?: continue
-                val r = word(i + 1, n) ?: continue
-                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(i) - (1.4f - 1.6f * down)
-                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
+            val all = (0 until n).sumOf { d(it, p[it]).toDouble() }.toFloat()
+            val parts = ArrayList<String>()
+            var budget = 5000
+            // [from] starts the next word; [rarest] is the least common word so far, [cost] what the spaces cost,
+            // [skipped] the aim cost of the letters taken as spaces (no longer part of any word)
+            fun walk(from: Int, rarest: Float, cost: Float, skipped: Float) {
+                for (to in from + 1..n) {
+                    if (--budget < 0) return
+                    val w = word(from, to) ?: continue
+                    val f = minOf(rarest, w.freq(french))
+                    if (to == n) {
+                        if (parts.isEmpty()) continue
+                        val s = 0.8f * f - (all - skipped) - cost
+                        if (s > bestScore) { bestScore = s; best = null; split = (parts + w.text).joinToString(" ") }
+                        continue
+                    }
+                    if (parts.size >= 3) continue
+                    parts += w.text
+                    // a tap on the space bar's row of letters, low on its key, may have been meant for space
+                    val c = centers[p[to]]
+                    if (to < n - 1 && p[to] in "xcvbnm" && c != null) {
+                        val down = ((taps[to].y - c.y) / sy).coerceIn(0f, 0.5f)
+                        walk(to + 1, f, cost + maxOf(0.3f, 1.0f - 1.6f * down), skipped + d(to, p[to]))
+                    }
+                    // or no space at all between two words of 2+ letters
+                    if (n >= 6 && to - from >= 2 && n - to >= 2) walk(to, f, cost + 2f, skipped)
+                    parts.removeAt(parts.size - 1)
+                }
             }
-            if (n >= 6) for (i in 2..n - 2) {
-                val l = word(0, i) ?: continue
-                val r = word(i, n) ?: continue
-                val s = 0.8f * minOf(l.freq(french), r.freq(french)) - kept(-1) - 2f
-                if (s > bestScore) { bestScore = s; best = null; split = "${l.text} ${r.text}" }
-            }
+            walk(0, Float.MAX_VALUE, 0f, 0f)
         }
         // one letter too many (a stray tap), or one missing: only for longer words
         if (n < 5) return finish(best?.text ?: split, typed)

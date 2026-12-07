@@ -110,7 +110,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private val padY = 5 * dp
     private val radius = 8 * dp
     private var navInset = 0
-    private val lift = 16 * dp // air between the bottom row and the gesture bar (8dp still felt low on the S24)
+    private val lift = 12 * dp // air between the bottom row and the gesture bar (S24: 8dp felt low, 16dp too high)
 
     private val font: Typeface = try {
         Typeface.createFromAsset(context.assets, "flutter_assets/assets/fonts/Cooldown-SemiBold.ttf")
