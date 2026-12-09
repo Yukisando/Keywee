@@ -144,6 +144,10 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     readonly Dictionary<uint, (ushort scan, bool ext)> _modsDown = [];
     readonly HashSet<uint> _remapHeld = [], _maskOnRelease = [];
     const ushort VkMask = 0xE8; // unassigned: does nothing but break an Alt or Win "tap"
+    // An Alt press held back from the app in front while an Alt remap may follow (apps such as WhatsApp act on Alt
+    // itself, so releasing it before the remap's text is too late). Replayed if the next key is not a remap.
+    readonly Dictionary<uint, (ushort scan, bool ext)> _heldBack = [];
+    bool _heldBackUsed;
     SettingsForm? _settings;
     string? _lastError;
     readonly LinkedList<string> _recentClips = new(); // hashes of the last few entries seen, newest first
@@ -804,10 +808,40 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
                 bool modifier = IsModifier(k.vkCode);
                 if (modifier)
                 {
-                    if (down) _modsDown[k.vkCode] = ((ushort)k.scanCode, (k.flags & Native.LLKHF_EXTENDED) != 0);
+                    if (down)
+                    {
+                        bool repeat = _modsDown.ContainsKey(k.vkCode);
+                        var info = ((ushort)k.scanCode, (k.flags & Native.LLKHF_EXTENDED) != 0);
+                        _modsDown[k.vkCode] = info;
+                        if (_heldBack.ContainsKey(k.vkCode)) return 1; // its auto-repeat
+                        if (!repeat && !_forwarding)
+                        {
+                            if (IsAlt(k.vkCode) && _heldBack.Count == 0 && AltRemapMayFollow()
+                                && (Elevation.IsElevated || !Native.ForegroundIsElevated()))
+                            {
+                                _heldBack[k.vkCode] = info;
+                                _heldBackUsed = false;
+                                return 1;
+                            }
+                            // Ctrl or Shift joins a held Alt: keep holding only if a remap can still match.
+                            if (_heldBack.Count > 0 && !AltRemapMayFollow())
+                            {
+                                ReplayHeldBack(new Native.InputBatch()).Key((ushort)k.vkCode, info.Item1, info.Item2, false).Send();
+                                return 1;
+                            }
+                        }
+                    }
                     else
                     {
                         _modsDown.Remove(k.vkCode);
+                        if (_heldBack.Remove(k.vkCode, out var hb))
+                        {
+                            // Never reached the app: nothing to release. A plain Alt tap is replayed (menu bar as usual).
+                            _maskOnRelease.Remove(k.vkCode);
+                            if (!_heldBackUsed && !_forwarding)
+                                new Native.InputBatch().Key((ushort)k.vkCode, hb.scan, hb.ext, false).Key((ushort)k.vkCode, hb.scan, hb.ext, true).Send();
+                            return 1;
+                        }
                         if (_maskOnRelease.Remove(k.vkCode))
                         {
                             if (!_forwarding)
@@ -869,6 +903,16 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
                         return 1;
                     }
                     if (!down && _remapHeld.Remove(k.vkCode)) return 1;
+                    if (down && _heldBack.Count > 0)
+                    {
+                        if (_forwarding) _heldBack.Clear(); // switched while holding Alt: it never reached either PC
+                        else
+                        {
+                            // Not a remap: the app gets Alt, then this key, in that order (Alt+Tab, Alt+F4...).
+                            ReplayHeldBack(new Native.InputBatch()).Key((ushort)k.vkCode, (ushort)k.scanCode, (k.flags & Native.LLKHF_EXTENDED) != 0, false).Send();
+                            return 1;
+                        }
+                    }
                 }
                 if (_forwarding)
                 {
@@ -909,7 +953,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
         // A key-up can go missing (Win+L, a lost hook): on this PC, Windows' own key state says what is really down.
         if (!_forwarding)
             foreach (var m in _modsDown.Keys.ToList())
-                if (Native.GetAsyncKeyState((int)m) >= 0) _modsDown.Remove(m);
+                if (!_heldBack.ContainsKey(m) && Native.GetAsyncKeyState((int)m) >= 0) _modsDown.Remove(m); // held back: Windows never saw it
         var mods = HeldMods();
         foreach (var r in _cfg.RemapList)
             if ((uint)r.From.Key == vk && r.From.Mods == mods) return r;
@@ -917,17 +961,39 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     }
 
     // Held Alt and Win keys get a masking key before their release, so letting go of them does not open a menu.
+    // A held-back Alt needs none: it is just not replayed.
     void MaskHeld()
     {
+        if (_heldBack.Count > 0) _heldBackUsed = true;
         foreach (var vk in _modsDown.Keys)
-            if (vk is 0xA4 or 0xA5 or 0x12 or 0x5B or 0x5C) _maskOnRelease.Add(vk);
+            if (vk is 0xA4 or 0xA5 or 0x12 or 0x5B or 0x5C && !_heldBack.ContainsKey(vk)) _maskOnRelease.Add(vk);
+    }
+
+    static bool IsAlt(uint vk) => vk is 0xA4 or 0xA5 or 0x12;
+
+    // Alt is down and some remap starts with the modifiers held so far.
+    bool AltRemapMayFollow()
+    {
+        var mods = HeldMods();
+        if (!mods.HasFlag(Keys.Alt)) return false;
+        foreach (var r in _cfg.RemapList)
+            if ((r.From.Mods & mods) == mods) return true;
+        return false;
+    }
+
+    // Presses the held-back Alt for real (before whatever the batch sends next).
+    Native.InputBatch ReplayHeldBack(Native.InputBatch b)
+    {
+        foreach (var (vk, (scan, ext)) in _heldBack) b.Key((ushort)vk, scan, ext, false);
+        _heldBack.Clear();
+        return b;
     }
 
     // Lets go of the held modifiers, types the remap's output, then presses them again (so Alt+Right, Alt+Right
     // keeps working while Alt stays down). On the PC being controlled when forwarding, on this one otherwise.
     void FireRemap(Remap r)
     {
-        var held = _modsDown.ToList();
+        var held = _modsDown.Where(m => !_heldBack.ContainsKey(m.Key)).ToList(); // a held-back Alt never reached the app
         bool mask = held.Any(h => h.Key is 0xA4 or 0xA5 or 0x12 or 0x5B or 0x5C);
         var outKeys = new List<(ushort vk, bool up)>();
         if (r.To is { } to)
@@ -966,6 +1032,23 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
 
     IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
     {
+        if (code >= 0 && !_forwarding && _heldBack.Count > 0 && (int)wParam is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN
+            or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN or Native.WM_MOUSEWHEEL or Native.WM_MOUSEHWHEEL
+            && (Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam).flags & Native.LLMHF_INJECTED) == 0)
+        {
+            // Alt+click, Alt+wheel: the app needs the held-back Alt first, and this event after it.
+            var ev = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
+            ReplayHeldBack(new Native.InputBatch()).Send();
+            switch ((int)wParam)
+            {
+                case Native.WM_LBUTTONDOWN: Native.InjectButton(0, true); break;
+                case Native.WM_RBUTTONDOWN: Native.InjectButton(1, true); break;
+                case Native.WM_MBUTTONDOWN: Native.InjectButton(2, true); break;
+                case Native.WM_XBUTTONDOWN: Native.InjectButton((ev.mouseData >> 16) == 1 ? 3 : 4, true); break;
+                default: Native.InjectWheel((short)(ev.mouseData >> 16), (int)wParam == Native.WM_MOUSEHWHEEL); break;
+            }
+            return 1;
+        }
         if (code < 0 || !_forwarding) return Native.CallNextHookEx(_mouseHook, code, wParam, lParam);
         _mouseAt = Environment.TickCount64;
         var m = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);

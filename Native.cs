@@ -66,6 +66,34 @@ static class Native
     [DllImport("user32.dll")]
     public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
+    // Is the window in front running as administrator? A normal process cannot send it input (UIPI).
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("advapi32.dll")]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
+
+    // Unknown counts as elevated: the caller then leaves input alone.
+    public static bool ForegroundIsElevated()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
+        if (pid == 0) return false;
+        var proc = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, false, pid);
+        if (proc == IntPtr.Zero) return true;
+        try
+        {
+            if (!OpenProcessToken(proc, 0x8 /* TOKEN_QUERY */, out var token)) return true;
+            try { return !GetTokenInformation(token, 20 /* TokenElevation */, out int elevated, 4, out _) || elevated != 0; }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(proc); }
+    }
+
     // Window theming
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
