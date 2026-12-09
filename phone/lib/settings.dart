@@ -126,6 +126,24 @@ class SettingsSheet extends StatelessWidget {
               'tile, or Share > Keywee (pictures too).',
               style: caption,
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Screenshots to the clipboard'),
+              subtitle: Text(
+                !state.screenshots
+                    ? 'Off'
+                    : state.screenshotsAllowed
+                        ? 'Each screenshot goes to your PCs and the keyboard\'s top row: tap it to paste, or drag it into an app'
+                        : 'Keywee needs to see your photos for this: press Allow photos, then "Allow all"',
+              ),
+              value: state.screenshots,
+              onChanged: (v) => Core.settings(screenshots: v),
+            ),
+            if (state.screenshots && !state.screenshotsAllowed)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(onPressed: Core.allowScreenshots, child: const Text('Allow photos')),
+              ),
             const Divider(height: 32),
             const Text(
               'Keywee keyboard',

@@ -55,6 +55,7 @@ class KeyweeService : Service() {
         ServiceCompat.startForeground(this, ID, build(), type)
         Hub.addListener(listener)
         Hub.acquire("service")
+        Screenshots.acquire(this, "service")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -64,6 +65,7 @@ class KeyweeService : Service() {
 
     override fun onDestroy() {
         Hub.removeListener(listener)
+        Screenshots.release("service")
         Hub.release("service")
         super.onDestroy()
     }

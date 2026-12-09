@@ -179,6 +179,15 @@ object Hub {
         return if (share(item)) lastClipNote ?: "Sent" else "Already on your PCs"
     }
 
+    /** A screenshot just taken on the phone: to every connected PC, the keyboard's top row and the phone's clipboard. */
+    fun screenshot(item: ClipItem) {
+        share(item)
+        lastClipNote = "Screenshot " + if (connectedCount() == 0) "copied (no PC connected)" else "copied to " +
+            links.values.filter { it.state == PcLink.State.Connected }.joinToString { it.pcName }
+        changed()
+        main.post { try { ClipboardBridge.write(app, item, "Screenshot") } catch (_: Exception) {} }
+    }
+
     private fun onMessage(from: PcLink, plain: ByteArray) {
         val item = when (plain[0].toInt()) {
             Protocol.M_CLIP -> ClipItem.text(Protocol.readStr(plain, 1))
@@ -213,7 +222,8 @@ object Hub {
         }
         return JSONObject().put("pcs", arr).put("found", unpaired).put("clip", lastClipNote ?: JSONObject.NULL)
             .put("speed", store.pointerSpeed).put("natural", store.naturalScroll).put("boot", store.startOnBoot)
-            .put("keyVibration", store.keyVibration).put("holdDelay", store.holdDelay).put("kbLift", store.kbLift).toString()
+            .put("keyVibration", store.keyVibration).put("holdDelay", store.holdDelay).put("kbLift", store.kbLift)
+            .put("screenshots", store.screenshots).put("screenshotsAllowed", Screenshots.allowed(app)).toString()
     }
 
     fun summary(): String {

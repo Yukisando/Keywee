@@ -39,11 +39,12 @@ class Core {
   static Future<String?> pairQr(String payload) => _m.invokeMethod<String>('pairQr', {'payload': payload});
   static Future<String?> pairManual(String name, String host, String passphrase, {int? port}) =>
       _m.invokeMethod<String>('pairManual', {'name': name, 'host': host, 'passphrase': passphrase, 'port': port});
-  static void settings({double? speed, bool? natural, bool? boot, double? keyVibration, double? holdDelay, double? kbLift}) =>
+  static void settings({double? speed, bool? natural, bool? boot, double? keyVibration, double? holdDelay, double? kbLift, bool? screenshots}) =>
       _m.invokeMethod('settings', {
         'speed': speed, 'natural': natural, 'boot': boot, 'keyVibration': keyVibration, 'holdDelay': holdDelay,
-        'kbLift': kbLift,
+        'kbLift': kbLift, 'screenshots': screenshots,
       });
+  static void allowScreenshots() => _m.invokeMethod('allowScreenshots');
   static void forgetTyping() => _m.invokeMethod('forgetTyping');
   static void buzz(double level) => _m.invokeMethod('buzz', {'level': level});
   static void open(String url) => _m.invokeMethod('open', {'url': url});
@@ -101,9 +102,10 @@ class AppState {
   final UpdateInfo update;
   final String keyboard; // off: not turned on in Android settings, on: turned on but another is in use, active
   final List<String> shortcuts;
+  final bool screenshots, screenshotsAllowed; // screenshots to the clipboard: the setting, and the photos permission
 
   AppState(this.pcs, this.found, this.clip, this.speed, this.natural, this.boot, this.update, this.keyboard, this.shortcuts,
-      [this.keyVibration = 0.35, this.holdDelay = 180, this.openSettings = false, this.kbLift = 8]);
+      [this.keyVibration = 0.35, this.holdDelay = 180, this.openSettings = false, this.kbLift = 8, this.screenshots = true, this.screenshotsAllowed = false]);
 
   static final empty = AppState([], [], null, 1.6, true, true, UpdateInfo('idle', '', '', null), 'off', const []);
 
@@ -129,6 +131,8 @@ class AppState {
       ((j['holdDelay'] ?? 180) as num).toDouble(),
       (j['openSettings'] ?? false) as bool,
       ((j['kbLift'] ?? 8) as num).toDouble(),
+      (j['screenshots'] ?? true) as bool,
+      (j['screenshotsAllowed'] ?? false) as bool,
     );
   }
 }

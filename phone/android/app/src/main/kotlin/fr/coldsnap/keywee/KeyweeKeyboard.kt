@@ -51,11 +51,13 @@ class KeyweeKeyboard : InputMethodService() {
         KeyweeService.stop(this) // we keep the links up now: the notification can go
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
         Hub.addListener(hubListener)
+        Screenshots.acquire(this, "keyboard")
     }
 
     override fun onDestroy() {
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipListener)
         Hub.removeListener(hubListener)
+        Screenshots.release("keyboard")
         Hub.release("keyboard")
         // another keyboard was chosen: fall back to the background service (with its notification)
         KeyweeService.start(this)

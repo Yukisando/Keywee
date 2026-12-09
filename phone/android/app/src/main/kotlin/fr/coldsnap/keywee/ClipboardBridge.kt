@@ -61,9 +61,9 @@ object ClipboardBridge {
     }
 
     /** Puts a PC's entry on the phone's clipboard. Pictures go through a file this app shares (FileProvider). */
-    fun write(c: Context, item: ClipItem) {
+    fun write(c: Context, item: ClipItem, label: String = "Picture from PC") {
         val clip = if (item.text != null) ClipData.newPlainText("Keywee", item.text)
-        else ClipData.newUri(c.contentResolver, "Picture from PC", fileFor(c, item).first)
+        else ClipData.newUri(c.contentResolver, label, fileFor(c, item).first)
         cm(c).setPrimaryClip(clip)
     }
 

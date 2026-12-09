@@ -86,6 +86,11 @@ class PcStore(context: Context) {
         get() = prefs.getFloat("kbLift", 8f).toDouble()
         set(v) = prefs.edit().putFloat("kbLift", v.toFloat()).apply()
 
+    /** Screenshots taken on the phone go on the clipboard (PCs and the keyboard's top row) by themselves. */
+    var screenshots: Boolean
+        get() = prefs.getBoolean("screenshots", true)
+        set(v) = prefs.edit().putBoolean("screenshots", v).apply()
+
     var naturalScroll: Boolean
         get() = prefs.getBoolean("natural", true)
         set(v) = prefs.edit().putBoolean("natural", v).apply()
