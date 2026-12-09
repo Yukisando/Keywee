@@ -682,12 +682,21 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 val x = e.getX(i); val y = e.getY(i)
                 if (y < stripH && e.actionMasked == MotionEvent.ACTION_DOWN) {
                     chipDown = chips.firstOrNull { it.rect.contains(x, y) }
+                    chipX = x; chipY = y
                     invalidate()
                     return true
                 }
                 down(e.getPointerId(i), x, y)
             }
-            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+            MotionEvent.ACTION_MOVE -> if (chipDown != null) {
+                // a copy pulled out of the top row: drag it into the app (an image field, a chat, a note)
+                val c = chipDown!!
+                if (c.entry != null && hypot(e.x - chipX, e.y - chipY) > 12 * dp) {
+                    chipDown = null
+                    invalidate()
+                    dragOut(c)
+                }
+            } else for (i in 0 until e.pointerCount) {
                 val id = e.getPointerId(i)
                 for (h in 0 until e.historySize) move(id, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
                 move(id, e.getX(i), e.getY(i))
@@ -716,6 +725,43 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             MotionEvent.ACTION_CANCEL -> { cancelAll(); chipDown = null; invalidate() }
         }
         return true
+    }
+
+    private var chipX = 0f
+    private var chipY = 0f
+
+    /** Starts a drag of a recent copy that other apps may drop: a picture (read through Keywee's file share) or text. */
+    private fun dragOut(c: Chip) {
+        val item = c.entry!!.item
+        if (item.sensitive) return // a password stays a tap-to-paste
+        val data = if (item.text != null) android.content.ClipData.newPlainText("Keywee", item.text)
+        else {
+            val (uri, mime) = try { ClipboardBridge.fileFor(context, item) } catch (_: Exception) { return }
+            android.content.ClipData(android.content.ClipDescription("Screenshot", arrayOf(mime)), android.content.ClipData.Item(uri))
+        }
+        val bmp = c.entry.thumb
+        val side = (72 * dp).toInt()
+        val shadow = object : View.DragShadowBuilder(this) {
+            val w = if (bmp != null) (side * bmp.width / max(bmp.height, 1)).coerceIn(side / 2, side * 2) else min(c.rect.width().toInt(), side * 3)
+            val h = if (bmp != null) side else c.rect.height().toInt()
+            override fun onProvideShadowMetrics(size: android.graphics.Point, touch: android.graphics.Point) {
+                size.set(w, h); touch.set(w / 2, h / 2)
+            }
+            override fun onDrawShadow(canvas: Canvas) {
+                val r = RectF(0f, 0f, w.toFloat(), h.toFloat())
+                canvas.clipPath(Path().apply { addRoundRect(r, 8 * dp, 8 * dp, Path.Direction.CW) })
+                if (bmp != null) canvas.drawBitmap(bmp, null, r, null)
+                else {
+                    fill.color = keyBg
+                    canvas.drawRect(r, fill)
+                    text.color = ink
+                    text.textSize = 13 * dp
+                    canvas.drawText(fit(item.text!!.replace(Regex("\\s+"), " "), w - 16 * dp, shrink = false), r.centerX(), r.centerY() - (text.descent() + text.ascent()) / 2, text)
+                }
+            }
+        }
+        haptic()
+        startDragAndDrop(data, shadow, null, View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ)
     }
 
     private fun down(id: Int, x: Float, y: Float) {

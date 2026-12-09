@@ -32,6 +32,12 @@ class MainActivity : FlutterActivity() {
             ask += Manifest.permission.POST_NOTIFICATIONS
         if (intent?.getBooleanExtra("mic", false) == true && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             ask += Manifest.permission.RECORD_AUDIO
+        // screenshots to the clipboard: asked once, the first time Keywee opens with it (Settings can ask again)
+        val prefs = getSharedPreferences("keywee", Context.MODE_PRIVATE)
+        if (Hub.store.screenshots && !Screenshots.allowed(this) && !prefs.getBoolean("askedShots", false)) {
+            ask += Screenshots.permission
+            prefs.edit().putBoolean("askedShots", true).apply()
+        }
         if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), 2)
         openSettings = intent?.getBooleanExtra("settings", false) == true
         KeyweeService.start(this)
@@ -53,8 +59,18 @@ class MainActivity : FlutterActivity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
     }
 
+    /** The photos permission for screenshots: the question, or Keywee's page in Android settings once it was refused for good. */
+    private fun askScreenshots() {
+        if (getSharedPreferences("keywee", Context.MODE_PRIVATE).getBoolean("askedShots", false) && !shouldShowRequestPermissionRationale(Screenshots.permission))
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+        else requestPermissions(arrayOf(Screenshots.permission), 3)
+        getSharedPreferences("keywee", Context.MODE_PRIVATE).edit().putBoolean("askedShots", true).apply()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Screenshots.refresh()
+        push()
         val mic = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
         if (requestCode == 2 && mic >= 0 && grantResults.getOrNull(mic) == PackageManager.PERMISSION_GRANTED) {
             android.widget.Toast.makeText(this, "Microphone allowed: tap the mic on the keyboard to dictate", android.widget.Toast.LENGTH_LONG).show()
@@ -80,6 +96,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        Screenshots.refresh() // the photos permission may have been changed in Android settings
         KeyweeService.start(this)
         Hub.pokeAll()
         push() // the keyboard may have been turned on in Android settings meanwhile
@@ -154,6 +171,11 @@ class MainActivity : FlutterActivity() {
                     call.argument<Double>("keyVibration")?.let { Hub.store.keyVibration = it }
                     call.argument<Double>("holdDelay")?.let { Hub.store.holdDelay = it }
                     call.argument<Double>("kbLift")?.let { Hub.store.kbLift = it }
+                    call.argument<Boolean>("screenshots")?.let {
+                        Hub.store.screenshots = it
+                        Screenshots.refresh()
+                        if (it && !Screenshots.allowed(this)) askScreenshots()
+                    }
                     Hub.changed()
                     result.success(null)
                 }
@@ -184,6 +206,7 @@ class MainActivity : FlutterActivity() {
                     else startActivity(android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))
                     result.success(null)
                 }
+                "allowScreenshots" -> { askScreenshots(); result.success(null) }
                 "update" -> { Updater.run(this, install = arg("install")); result.success(null) }
                 else -> result.notImplemented()
             }
