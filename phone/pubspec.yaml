@@ -17,7 +17,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
 # Same version as Keywee for Windows; build number = X*10000 + Y*100 + Z (the in-app updater compares it).
-version: 2.5.3+20503
+version: 2.6.0+20600
 
 environment:
   sdk: ^3.13.3
