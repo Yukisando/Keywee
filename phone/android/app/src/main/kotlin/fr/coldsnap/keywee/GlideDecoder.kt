@@ -237,6 +237,38 @@ class GlideDecoder(context: Context) {
     }
 
     /**
+     * Words for the word being typed ([typed], as tapped), most likely first: the typed word itself when it is a word
+     * (or with its accents, déjà for deja), then the most common words it starts. At most [n].
+     */
+    fun complete(typed: String, french: Float, n: Int = 3): List<String> {
+        if (!ready) return emptyList()
+        val prefix = plainOf(typed)
+        if (prefix.isEmpty()) return emptyList()
+        val out = ArrayList<String>(n)
+        // the word as typed and its accented form first (ou, où): tapping one just finishes the word
+        byText[typed.lowercase()]?.takeIf { it.plain == prefix }?.let { out += it.text }
+        dressed[prefix]?.maxByOrNull { it.freq(french) }?.let { if (it.text !in out) out += it.text }
+        val lo = lowerBound(prefix)
+        val hi = lowerBound("$prefix{") // '{' sorts right after 'z'
+        val best = java.util.PriorityQueue<Word>(n + 1, compareBy { it.freq(french) })
+        for (i in lo until hi) {
+            val w = sorted[i]
+            if (w.plain == prefix || w.freq(french) <= 0f) continue
+            best += w
+            if (best.size > n) best.poll()
+        }
+        best.sortedByDescending { it.freq(french) }.forEach { if (out.size < n && it.text !in out) out += it.text }
+        return out.take(n).map { caseLike(it, typed) }
+    }
+
+    /** [w] in the case [typed] was written in: Bonj → Bonjour, BONJ → BONJOUR. */
+    private fun caseLike(w: String, typed: String) = when {
+        typed.length > 1 && typed.all { !it.isLetter() || it.isUpperCase() } -> w.uppercase()
+        typed[0].isUpperCase() -> w.replaceFirstChar { it.uppercase() }
+        else -> w
+    }
+
+    /**
      * How likely each letter a..z is to come next after [prefix] (tapped letters of the word so far), for someone
      * writing French with weight [french]. Null when no known word starts that way.
      */

@@ -90,7 +90,7 @@ class SpecialKeys extends StatelessWidget {
   final bool enabled;
   const SpecialKeys({super.key, required this.mods, required this.toggleMod, required this.enabled});
 
-  Widget _key(BuildContext c, String label, VoidCallback onTap, {bool on = false, double flex = 1}) {
+  Widget _key(BuildContext c, String label, VoidCallback onTap, {bool on = false, double flex = 1, List<IconData>? icons}) {
     final s = Theme.of(c).colorScheme;
     return Expanded(
       flex: (flex * 10).round(),
@@ -105,7 +105,14 @@ class SpecialKeys extends StatelessWidget {
             onTap: enabled ? () { HapticFeedback.selectionClick(); onTap(); } : null,
             child: SizedBox(
               height: 42,
-              child: Center(child: Text(label, style: TextStyle(fontWeight: FontWeight.w600, color: on ? K.navy : s.onSurface))),
+              child: Center(
+                  child: icons != null
+                      ? Semantics(
+                          label: label,
+                          child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [for (final i in icons) Icon(i, size: icons.length > 1 ? 20 : 24, color: on ? K.navy : s.onSurface)]))
+                      : Text(label, style: TextStyle(fontWeight: FontWeight.w600, color: on ? K.navy : s.onSurface))),
             ),
           ),
         ),
@@ -142,9 +149,9 @@ class SpecialKeys extends StatelessWidget {
       Row(children: [
         _key(context, '⌫', () => tap(Vk.back)),
         _key(context, 'Del', () => tap(Vk.del)),
-        _key(context, '⏯', () => tap(Vk.playPause)),
-        _key(context, '🔉', () => tap(Vk.volumeDown)),
-        _key(context, '🔊', () => tap(Vk.volumeUp)),
+        _key(context, 'Play / pause', () => tap(Vk.playPause), icons: const [Icons.play_arrow_rounded, Icons.pause_rounded]),
+        _key(context, 'Volume down', () => tap(Vk.volumeDown), icons: const [Icons.volume_down_rounded]),
+        _key(context, 'Volume up', () => tap(Vk.volumeUp), icons: const [Icons.volume_up_rounded]),
         _key(context, '⏎', () => tap(Vk.enter)),
       ]),
     ]);

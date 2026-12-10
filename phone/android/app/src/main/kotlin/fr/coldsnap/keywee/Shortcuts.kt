@@ -68,7 +68,7 @@ internal class Look(private val c: Context) {
  */
 @SuppressLint("ViewConstructor")
 class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, private val onAdd: () -> Unit,
-                    private val onSettings: () -> Unit, private val onClose: () -> Unit) : FrameLayout(context) {
+                    private val onSettings: () -> Unit, private val onApp: () -> Unit, private val onClose: () -> Unit) : FrameLayout(context) {
     private val look = Look(context)
     private val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -87,6 +87,16 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
                 textSize = 16f
                 setTextColor(look.ink)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            // the app itself: mouse and keys for the PC, one tap away
+            addView(android.widget.ImageView(context).apply {
+                setImageResource(R.drawable.kw_mouse)
+                setColorFilter(look.ink)
+                val pad = (8 * dp).toInt(); setPadding(pad, pad, pad, pad)
+                background = look.round(look.card, 19f)
+                contentDescription = "Open Keywee"
+                setOnClickListener { onApp() }
+            }, LinearLayout.LayoutParams((38 * dp).toInt(), (38 * dp).toInt()))
+            addView(View(context), LinearLayout.LayoutParams((8 * dp).toInt(), 1))
             addView(android.widget.ImageView(context).apply {
                 setImageResource(R.drawable.kw_settings)
                 setColorFilter(look.ink)

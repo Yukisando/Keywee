@@ -59,21 +59,21 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         listOf(
             letters("qwertzuiop", "1234567890"),
             // the middle row sits half a key in, like Gboard
-            listOf(Key(T.CHAR, "", 0.5f, gap = 1f)) + letters("asdfghjkl", "@#€-&_+()") + listOf(Key(T.CHAR, "", 0.5f, gap = 1f)),
+            listOf(Key(T.CHAR, "", 0.5f, gap = 1f)) + letters("asdfghjkl", "@#%-&_+()") + listOf(Key(T.CHAR, "", 0.5f, gap = 1f)),
             listOf(Key(T.SHIFT, "", 1.5f)) + letters("yxcvbnm", "*\"':;!?") + listOf(Key(T.BACK, "⌫", 1.5f)),
             listOf(Key(T.SYM1, "?123", 1.5f), Key(T.CHAR, ",", 1f, listOf(";", ":", "'", "\"")), Key(T.EMOJI, "", 1f), Key(T.SPACE, "Keywee", 4f),
                 Key(T.CHAR, ".", 1f, listOf("…", "!", "?", "@", "-")), Key(T.ENTER, "", 1.5f)),
         ),
         listOf(
             sym("1234567890", mapOf('0' to "°", '1' to "¹½", '2' to "²", '3' to "³")),
-            sym("@#€_&-+()/", mapOf('€' to "$£¥¢", '-' to "–—", '(' to "[{<", ')' to "]}>")),
+            sym("@#%_&-+()/", mapOf('%' to "‰", '-' to "–—", '(' to "[{<", ')' to "]}>")),
             listOf(Key(T.SYM2, "=\\<", 1.5f)) + sym("*\"':;!?", mapOf('"' to "«»“”", '\'' to "’‘", '!' to "¡", '?' to "¿")) + listOf(Key(T.BACK, "⌫", 1.5f)),
             listOf(Key(T.ABC, "ABC", 1.5f), Key(T.CHAR, ","), Key(T.SPACE, "", 5f), Key(T.CHAR, "."), Key(T.ENTER, "", 1.5f)),
         ),
         listOf(
             sym("~`|•√π÷×§∆"),
             sym("£¥$¢^°={}\\"),
-            listOf(Key(T.SYM1, "?123", 1.5f)) + sym("%©®™✓[]") + listOf(Key(T.BACK, "⌫", 1.5f)),
+            listOf(Key(T.SYM1, "?123", 1.5f)) + sym("€©®™✓[]", mapOf('€' to "$£¥¢")) + listOf(Key(T.BACK, "⌫", 1.5f)),
             listOf(Key(T.ABC, "ABC", 1.5f), Key(T.CHAR, "<"), Key(T.SPACE, "", 5f), Key(T.CHAR, ">"), Key(T.ENTER, "", 1.5f)),
         ),
         // NUM: the num pad, for number, phone and date fields. Hold 0 for +, hold − for the other signs these need.
@@ -187,10 +187,12 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private var trailEnd = 0L
 
     // top row: recent copies, or the alternatives right after a glide
-    private class Chip(val entry: Hub.Recent?, val alt: String?, val rect: RectF, val action: String? = null)
+    private class Chip(val entry: Hub.Recent?, val alt: String?, val rect: RectF, val action: String? = null, val sug: String? = null)
     private val chips = mutableListOf<Chip>()
     private var chipDown: Chip? = null
     private var alts: List<String> = emptyList()
+    /** Words to finish the one being typed; the back arrow before them goes back to the copies. */
+    private var sugg: List<String> = emptyList()
 
     fun start(startPage: Int, enter: String) {
         wordTaps.clear()
@@ -200,7 +202,8 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         symHeld = false
         symFrom = 0
         enterLabel = enter
-        if (shift != Shift.LOCK) shift = Shift.OFF
+        shift = Shift.OFF // caps lock too: each opening starts fresh
+        shiftHeld = false
         alts = emptyList()
         cancelAll()
         requestLayout()
@@ -214,6 +217,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     }
 
     fun showAlts(list: List<String>) { alts = list; invalidate() }
+    fun showSuggestions(list: List<String>) { if (list != sugg) { sugg = list; invalidate() } }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
         // the larger of the navigation bar and the zone where a swipe-up goes home: touches there are the system's
@@ -566,19 +570,29 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             chips += Chip(null, null, add, "save")
             return
         }
-        if (alts.isNotEmpty()) {
-            // after a glide: the word typed and the next best guesses, tap one to swap
-            val w = (right - x - 6 * dp * (alts.size - 1)) / alts.size
-            alts.forEachIndexed { i, a ->
+        val words = alts.ifEmpty { sugg }
+        if (words.isNotEmpty()) {
+            // after a glide: the word typed and the next best guesses, tap one to swap. While typing: words to
+            // finish this one. The arrow first goes back to the copies.
+            val back = RectF(x, top, x + h, top + h)
+            fill.color = if (chipDown?.action == "back") pressedBg else modBg
+            canvas.drawRoundRect(back, h / 2, h / 2, fill)
+            drawBackArrow(canvas, back)
+            chips += Chip(null, null, back, "back")
+            x += h + 6 * dp
+            val glided = alts.isNotEmpty()
+            val w = (right - x - 6 * dp * (words.size - 1)) / words.size
+            words.forEachIndexed { i, a ->
                 val r = RectF(x, top, x + w, top + h)
-                fill.color = if (chipDown?.alt == a) pressedBg else if (i == 0) faded(yellow, 0x55) else keyBg
+                val down = chipDown?.let { if (glided) it.alt == a else it.sug == a } == true
+                fill.color = if (down) pressedBg else if (i == 0) faded(yellow, 0x55) else keyBg
                 canvas.drawRoundRect(r, h / 2, h / 2, fill)
                 text.color = ink
                 val size = text.textSize
                 val shown = fit(a, w - 14 * dp)
                 canvas.drawText(shown, r.centerX(), r.centerY() - (text.descent() + text.ascent()) / 2, text)
                 text.textSize = size
-                chips += Chip(null, a, r)
+                chips += if (glided) Chip(null, a, r) else Chip(null, null, r, sug = a)
                 x += w + 6 * dp
             }
         } else {
@@ -617,6 +631,17 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         }
         fill.color = if (Hub.connectedCount() > 0) green else 0xFF8A8A9A.toInt()
         canvas.drawCircle(width - 15 * dp, stripH / 2, 5 * dp, fill)
+    }
+
+    /** A drawn "back" chevron (no emoji or font glyph), centred in [r]. */
+    private fun drawBackArrow(canvas: Canvas, r: RectF) {
+        iconPaint.color = ink
+        iconPaint.strokeWidth = 2.2f * dp
+        iconPaint.style = Paint.Style.STROKE
+        iconPaint.strokeCap = Paint.Cap.ROUND
+        iconPaint.strokeJoin = Paint.Join.ROUND
+        val cx = r.centerX(); val cy = r.centerY(); val a = 5 * dp
+        canvas.drawPath(Path().apply { moveTo(cx + a * 0.5f, cy - a); lineTo(cx - a * 0.5f, cy); lineTo(cx + a * 0.5f, cy + a) }, iconPaint)
     }
 
     /** The mic, left of the link dot: a round button, yellow while listening. */
@@ -714,7 +739,9 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                             c.action == "fill" -> ime.draftSuggestion?.let { ime.fillDraft(it) }
                             c.action == "cancel" -> ime.cancelDraft()
                             c.action == "save" -> ime.saveDraft()
+                            c.action == "back" -> { if (alts.isNotEmpty()) alts = emptyList() else ime.hideSuggestions() }
                             c.alt != null -> { ime.swapGlide(c.alt); alts = emptyList() }
+                            c.sug != null -> { wordTaps.clear(); pendingAim = null; ime.pickSuggestion(c.sug); sugg = emptyList() }
                             else -> c.entry?.let { ime.paste(it) }
                         }
                     }

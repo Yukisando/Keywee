@@ -86,6 +86,12 @@ class KeyweeKeyboard : InputMethodService() {
                 startActivity(android.content.Intent(this, MainActivity::class.java).putExtra("settings", true)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             },
+            onApp = {
+                hideShortcuts()
+                requestHideSelf(0)
+                startActivity(android.content.Intent(this, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            },
             onClose = { hideShortcuts() })
         val ep = EmojiPanel(this, onPick = { e -> type(e) }, onBack = { backspace() }, onClose = { emoji?.close() })
         view = kb
@@ -124,7 +130,9 @@ class KeyweeKeyboard : InputMethodService() {
         draft = null
         pendingSpace = false
         lastGlide = null
+        suggestOff = false
         autoCap()
+        suggest()
         Hub.pokeAll() // the phone may have slept: reconnect now rather than at the next retry
     }
 
@@ -140,6 +148,7 @@ class KeyweeKeyboard : InputMethodService() {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selStart = newSelStart; selEnd = newSelEnd
         autoCap()
+        suggest()
     }
 
     override fun onEvaluateFullscreenMode() = false
@@ -426,6 +435,38 @@ class KeyweeKeyboard : InputMethodService() {
         ic.endBatchEdit()
         lastFix = Fix(word, fix)
         return true
+    }
+
+    // ---- suggestions: while a word is being typed, the top row offers words to finish it ----
+    /** The back arrow was tapped: the copies stay in the top row until this word is done. */
+    private var suggestOff = false
+
+    private fun suggest() {
+        val v = view ?: return
+        val ic = currentInputConnection
+        if (!smart || draft != null || dictating || pendingSpace || selStart != selEnd || ic == null) { v.showSuggestions(emptyList()); return }
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val word = currentWord(before)
+        if (word.isEmpty()) suggestOff = false
+        if (word.isEmpty() || suggestOff) { v.showSuggestions(emptyList()); return }
+        v.showSuggestions(decoder.complete(word, decoder.frenchWeight(before.dropLast(word.length))))
+    }
+
+    /** The back arrow in the top row: back to the copies (they stay until the next word). */
+    fun hideSuggestions() { suggestOff = true; view?.showSuggestions(emptyList()) }
+
+    /** A suggestion tapped: it replaces the word being typed, a space after it. */
+    fun pickSuggestion(w: String) {
+        val ic = currentInputConnection ?: return
+        val word = currentWord(ic.getTextBeforeCursor(64, 0)?.toString().orEmpty())
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(word.length, 0)
+        ic.commitText("$w ", 1)
+        ic.endBatchEdit()
+        lastFix = null
+        pendingSpace = false
+        lastGlide = null
+        lastSpace = 0
     }
 
     fun type(s: String) {
