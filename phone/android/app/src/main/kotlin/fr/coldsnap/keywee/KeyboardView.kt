@@ -171,7 +171,9 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val visited = HashSet<Key>()
     }
     private val ptrs = HashMap<Int, Ptr>()
-    private class Popup(val ptr: Int, val options: List<String>, val rect: RectF) { var sel = 0 }
+    /** A held key's choices. The first (a top-row key's digit) stays picked until the finger really slides from
+     *  where it was when the popup opened: a wobble, or a popup pushed left at the screen edge, never picks another. */
+    private class Popup(val ptr: Int, val options: List<String>, val rect: RectF, val openX: Float) { var sel = 0; var slid = false }
     private var popup: Popup? = null
     private val handler = Handler(Looper.getMainLooper())
     private var repeat: Runnable? = null
@@ -836,7 +838,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val w = ow * options.size
         val left = (k.rect.centerX() - ow / 2).coerceAtMost(width - w - 4 * dp).coerceAtLeast(4 * dp)
         val top = (k.rect.top - 52 * dp).coerceAtLeast(0f)
-        popup = Popup(p.id, options, RectF(left, top, left + w, top + 52 * dp))
+        popup = Popup(p.id, options, RectF(left, top, left + w, top + 52 * dp), p.trace.lastOrNull()?.x ?: p.downX)
         haptic()
         invalidate()
     }
@@ -846,6 +848,8 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val pop = popup
         if (pop != null && pop.ptr == id) {
             val w = pop.rect.width() / pop.options.size
+            if (!pop.slid && abs(x - pop.openX) < w * 0.5f) return
+            pop.slid = true
             val s = ((x - pop.rect.left) / w).toInt().coerceIn(0, pop.options.size - 1)
             if (s != pop.sel) { pop.sel = s; haptic(); invalidate() }
             return
