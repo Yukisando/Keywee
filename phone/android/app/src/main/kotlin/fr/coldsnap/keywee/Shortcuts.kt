@@ -64,50 +64,50 @@ internal class Look(private val c: Context) {
 }
 
 /**
- * Hold Space: your shortcuts slide in over the keys. Scroll, tap one to type it; + adds a new one.
+ * Hold Space: your shortcuts slide in over the keys. Scroll, tap one to type it; + adds a new one. The Clipboard tab
+ * beside them lists your recent copies, there even while the top row keeps them out of the way.
  */
 @SuppressLint("ViewConstructor")
 class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, private val onAdd: () -> Unit,
-                    private val onSettings: () -> Unit, private val onApp: () -> Unit, private val onClose: () -> Unit) : FrameLayout(context) {
+                    private val onSettings: () -> Unit, private val onApp: () -> Unit, private val onClose: () -> Unit,
+                    private val onPaste: (Hub.Recent) -> Unit) : FrameLayout(context) {
     private val look = Look(context)
     private val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private var clipTab = false
+    private lateinit var tabShortcuts: TextView
+    private lateinit var tabClips: TextView
+    private lateinit var addButton: View
+    private lateinit var addGap: View
 
     init {
         visibility = GONE
         setBackgroundColor(look.bg)
         isClickable = true // keep touches from reaching the keys underneath
         val dp = look.dp
+        tabShortcuts = tab("Shortcuts") { showTab(false) }
+        tabClips = tab("Clipboard") { showTab(true) }
+        val tabs = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = look.round(look.card, 19f)
+            val pad = (3 * dp).toInt(); setPadding(pad, pad, pad, pad)
+            addView(tabShortcuts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            addView(tabClips, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((14 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
-            addView(TextView(context).apply {
-                text = "Shortcuts"
-                typeface = look.font()
-                textSize = 16f
-                setTextColor(look.ink)
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
+            addView(tabs, LinearLayout.LayoutParams(0, (38 * dp).toInt(), 1f))
+            addView(View(context), LinearLayout.LayoutParams((8 * dp).toInt(), 1))
             // the app itself: mouse and keys for the PC, one tap away
-            addView(android.widget.ImageView(context).apply {
-                setImageResource(R.drawable.kw_mouse)
-                setColorFilter(look.ink)
-                val pad = (8 * dp).toInt(); setPadding(pad, pad, pad, pad)
-                background = look.round(look.card, 19f)
-                contentDescription = "Open Keywee"
-                setOnClickListener { onApp() }
-            }, LinearLayout.LayoutParams((38 * dp).toInt(), (38 * dp).toInt()))
-            addView(View(context), LinearLayout.LayoutParams((8 * dp).toInt(), 1))
-            addView(android.widget.ImageView(context).apply {
-                setImageResource(R.drawable.kw_settings)
-                setColorFilter(look.ink)
-                val pad = (8 * dp).toInt(); setPadding(pad, pad, pad, pad)
-                background = look.round(look.card, 19f)
-                contentDescription = "Keyboard settings"
-                setOnClickListener { onSettings() }
-            }, LinearLayout.LayoutParams((38 * dp).toInt(), (38 * dp).toInt()))
-            addView(View(context), LinearLayout.LayoutParams((8 * dp).toInt(), 1))
-            addView(roundButton("+", look.yellow, look.navy) { onAdd() })
-            addView(View(context), LinearLayout.LayoutParams((8 * dp).toInt(), 1))
+            addView(iconButton(R.drawable.kw_mouse, "Open Keywee") { onApp() })
+            addView(View(context), LinearLayout.LayoutParams((6 * dp).toInt(), 1))
+            addView(iconButton(R.drawable.kw_settings, "Keyboard settings") { onSettings() })
+            addGap = View(context)
+            addView(addGap, LinearLayout.LayoutParams((6 * dp).toInt(), 1))
+            addButton = roundButton("+", look.yellow, look.navy) { onAdd() }
+            addView(addButton)
+            addView(View(context), LinearLayout.LayoutParams((6 * dp).toInt(), 1))
             addView(roundButton("×", look.card, look.ink) { onClose() })
         }
         val scroll = ScrollView(context).apply {
@@ -125,26 +125,64 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    private fun tab(label: String, onTap: () -> Unit) = TextView(context).apply {
+        text = label
+        typeface = look.font()
+        textSize = 14f
+        maxLines = 1
+        gravity = Gravity.CENTER
+        setOnClickListener { onTap() }
+    }
+
+    private fun iconButton(icon: Int, what: String, onTap: () -> Unit) = android.widget.ImageView(context).apply {
+        setImageResource(icon)
+        setColorFilter(look.ink)
+        val pad = (8 * look.dp).toInt(); setPadding(pad, pad, pad, pad)
+        background = look.round(look.card, 18f)
+        contentDescription = what
+        setOnClickListener { onTap() }
+        layoutParams = LinearLayout.LayoutParams((36 * look.dp).toInt(), (36 * look.dp).toInt())
+    }
+
     private fun roundButton(label: String, bg: Int, fg: Int, onTap: () -> Unit) = TextView(context).apply {
         text = label
         typeface = look.font()
         textSize = 22f
         gravity = Gravity.CENTER
         setTextColor(fg)
-        background = look.round(bg, 19f)
-        layoutParams = LinearLayout.LayoutParams((38 * look.dp).toInt(), (38 * look.dp).toInt())
+        background = look.round(bg, 18f)
+        layoutParams = LinearLayout.LayoutParams((36 * look.dp).toInt(), (36 * look.dp).toInt())
         setOnClickListener { onTap() }
     }
 
     val isOpen get() = visibility == VISIBLE
 
+    /** Opens on the shortcuts; the Clipboard tab is one tap away. */
     fun open() {
-        fill()
+        setTab(false)
         visibility = VISIBLE
         alpha = 0f
         translationY = 28 * look.dp
         animate().alpha(1f).translationY(0f).setDuration(170).setInterpolator(DecelerateInterpolator(1.6f)).start()
-        // cards follow one after the other
+        cascade()
+    }
+
+    private fun showTab(clips: Boolean) { if (clips != clipTab) { setTab(clips); cascade() } }
+
+    private fun setTab(clips: Boolean) {
+        clipTab = clips
+        for ((t, on) in listOf(tabShortcuts to !clips, tabClips to clips)) {
+            t.background = if (on) look.round(look.yellow, 16f) else null
+            t.setTextColor(if (on) look.navy else look.dim)
+        }
+        // + adds a shortcut: no use on the copies
+        addButton.visibility = if (clips) GONE else VISIBLE
+        addGap.visibility = addButton.visibility
+        if (clips) fillClips() else fill()
+    }
+
+    /** Cards follow one after the other. */
+    private fun cascade() {
         for (i in 0 until list.childCount) {
             val v = list.getChildAt(i)
             v.alpha = 0f
@@ -161,20 +199,36 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
         animate().alpha(0f).translationY(20 * look.dp).setDuration(130).withEndAction { visibility = GONE }.start()
     }
 
+    private fun note(s: String) = TextView(context).apply {
+        text = s
+        typeface = look.font(false)
+        textSize = 14f
+        setLineSpacing(0f, 1.25f)
+        setTextColor(look.dim)
+        val dp = look.dp
+        setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), 0)
+    }
+
+    /** A tappable card: Keywee's card colour, a yellow ripple. */
+    private fun View.asCard(onTap: () -> Unit) {
+        background = look.round(look.card, 12f)
+        foreground = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf((look.yellow and 0x00FFFFFF) or 0x66000000), null, look.round(0xFFFFFFFF.toInt(), 12f))
+        setOnClickListener { onTap() }
+    }
+
+    private fun cardParams(h: Float) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (h * look.dp).toInt()).apply {
+        val dp = look.dp
+        setMargins((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+    }
+
     private fun fill() {
         list.removeAllViews()
         val dp = look.dp
         val items = Shortcuts.list(context)
         if (items.isEmpty()) {
-            list.addView(TextView(context).apply {
-                text = "No shortcuts yet. Tap + to add your e-mail addresses, phone number or anything long to type: " +
-                    "they come back here every time you hold the space bar."
-                typeface = look.font(false)
-                textSize = 14f
-                setLineSpacing(0f, 1.25f)
-                setTextColor(look.dim)
-                setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), 0)
-            })
+            list.addView(note("No shortcuts yet. Tap + to add your e-mail addresses, phone number or anything long to type: " +
+                "they come back here every time you hold the space bar."))
             return
         }
         for (s in items) list.addView(TextView(context).apply {
@@ -186,12 +240,47 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
             setTextColor(look.ink)
             gravity = Gravity.CENTER_VERTICAL
             setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
-            background = look.round(look.card, 12f)
-            foreground = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf((look.yellow and 0x00FFFFFF) or 0x66000000), null, look.round(0xFFFFFFFF.toInt(), 12f))
-            setOnClickListener { onPick(s) }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (50 * dp).toInt()).apply {
-            setMargins((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
-        })
+            asCard { onPick(s) }
+        }, cardParams(50f))
+    }
+
+    /** Your recent copies, newest first: tap one to put it in the field. */
+    private fun fillClips() {
+        list.removeAllViews()
+        val dp = look.dp
+        val clips = Hub.recentClips
+        if (clips.isEmpty()) {
+            list.addView(note("Nothing copied yet. What you copy on this phone or on your PCs shows here."))
+            return
+        }
+        for (e in clips) {
+            val t = e.item.text
+            if (t == null) {
+                val bmp = e.thumbnail() ?: continue
+                list.addView(FrameLayout(context).apply {
+                    val pad = (6 * dp).toInt(); setPadding(pad, pad, pad, pad)
+                    addView(android.widget.ImageView(context).apply {
+                        setImageBitmap(bmp)
+                        scaleType = android.widget.ImageView.ScaleType.FIT_START
+                        adjustViewBounds = true
+                        contentDescription = "Copied picture"
+                    }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+                    asCard { onPaste(e) }
+                }, cardParams(84f))
+                continue
+            }
+            list.addView(TextView(context).apply {
+                text = if (e.item.sensitive) "••••••••" else t.trim().replace(Regex("\\s+"), " ")
+                typeface = look.font()
+                textSize = 15f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(look.ink)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+                asCard { onPaste(e) }
+                minHeight = (50 * dp).toInt()
+            }, cardParams(0f).apply { height = ViewGroup.LayoutParams.WRAP_CONTENT })
+        }
     }
 }

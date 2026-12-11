@@ -32,6 +32,11 @@ for line in open(WORDS, encoding='utf-8'):
     if w.plain:
         byLen.setdefault(len(w.plain), []).append(w)
         if w.plain != w.text: dressed.setdefault(w.plain, []).append(w)
+# FrequencyWords has no one-letter words: the ones a sentence needs (GlideDecoder.SINGLES)
+for t, fr, en in (("a", 13.3, 13.3), ("à", 13.1, 0), ("y", 11.8, 0), ("i", 0, 13.9)):
+    if t not in byText:
+        w = W(t, fr, en); byText[t] = w; byLen.setdefault(1, []).append(w)
+        if w.plain != w.text: dressed.setdefault(w.plain, []).append(w)
 
 # QWERTZ key centres on the emulator (px), key 107 wide, row 135 tall
 ROWS = [("qwertzuiop", 60, 1745), ("asdfghjkl", 114, 1880), ("yxcvbnm", 220, 2015)]
@@ -61,8 +66,10 @@ def correct(typed, taps, french, new=True):
             cost += d(i, w.plain[i])
             if bonus - cost < bestScore: break
         if bonus - cost > bestScore: bestScore = bonus - cost; best = w; split = None
-    # (splits omitted here: unchanged)
-    if n < 5: return best.text if best else None
+    if n >= 4:
+        bestScore, sp = splitpass(p, n, d, taps, french, bestScore)
+        if sp: best = None; split = sp
+    if n < 5: return best.text if best else split
     if not new:
         for L, off in ((n - 1, -1), (n + 1, 1)):
             for w in byLen.get(L, []):
@@ -85,7 +92,8 @@ def correct(typed, taps, french, new=True):
                         mc = min(mc, cost)
                 if bonus - mc > bestScore: bestScore = bonus - mc; best = w
         return best.text if best else None
-    return newpass(p, n, d, french, best, bestScore)
+    got = newpass(p, n, d, french, best, bestScore)
+    return got if got else split
 
 # ---- the new pass: a weighted edit distance against words a few letters longer or shorter ----
 import os
@@ -114,6 +122,63 @@ def align(w, n, d, pl0=None):
                 c = v + P['SWAP'] + min(P['SUB'] * d(i, w[j + 1]), P['SUB_CAP']) + min(P['SUB'] * d(i + 1, w[j]), P['SUB_CAP'])
                 if c < D[i + 2][j + 2]: D[i + 2][j + 2] = c
     return D[n][m]
+
+# ---- words run together: a bottom-row letter (x c v b n m) tapped for the space, or the space missed ----
+S = dict(MIN_FREQ=3.5, SPACE=1.4, SPACE_LOW=2.4, SPACE_MIN=0.3, NOSPACE=2.5, CAP=8.5, BONUS=1.2)
+for kv in os.environ.get('SP', '').split(','):
+    if '=' in kv: k, v = kv.split('='); S[k] = float(v)
+SINGLE = {"a", "y", "i"}
+ELISION = {"c", "d", "j", "l", "m", "n", "s", "t", "qu", "jusqu", "lorsqu", "puisqu"}
+
+def splitpass(p, n, d, taps, french, bestScore):
+    def word(a, b):
+        if b - a < 1: return None
+        pl = p[a:b]
+        if len(pl) == 1 and (n < 5 or pl not in SINGLE or (pl == 'i' and french > 0.5) or (pl == 'y' and french < 0.3)): return None
+        cands = ([byText[pl]] if pl in byText else []) + dressed.get(pl, [])
+        if not cands: return None
+        w = max(cands, key=lambda x: x.freq(french))
+        return w if w.freq(french) >= S['MIN_FREQ'] else None
+    def elided(a, b, e):
+        # c n est -> c'est: the elision, the letter tapped for the space, the rest of the word
+        ws = [x for x in dressed.get(p[a:b] + p[b + 1:e], []) if "'" in x.text]
+        if not ws: return None
+        w = max(ws, key=lambda x: x.freq(french))
+        return w if w.freq(french) >= S['MIN_FREQ'] else None
+    def fq(w): return min(w.freq(french), S['CAP'])
+    allc = sum(d(i, p[i]) for i in range(n))
+    st = dict(best=bestScore, split=None, budget=5000)
+    parts = []
+    def walk(a, rarest, cost, skipped, spaces):
+        for b in range(a + 1, n + 1):
+            st['budget'] -= 1
+            if st['budget'] < 0: return
+            if p[a:b] in ELISION and b < n - 1 and p[b] in 'xcvbnm':
+                c = C.get(p[b]); down = min(max((taps[b][1] - c[1]) / SY, 0), 0.5)
+                sc = max(S['SPACE_MIN'], S['SPACE'] - S['SPACE_LOW'] * down)
+                for e in range(b + 2, n + 1):
+                    w = elided(a, b, e)
+                    if w: step(a, e, w, rarest, cost + sc, skipped + d(b, p[b]), True, spaces + 1)
+            w = word(a, b)
+            if not w: continue
+            step(a, b, w, rarest, cost, skipped, False, spaces)
+    def step(a, b, w, rarest, cost, skipped, el, spaces):
+            f = min(rarest, fq(w))
+            if b == n:
+                if not parts and not el: return
+                s = 0.8 * f + (S['BONUS'] if spaces else 0) - (allc - skipped) - cost
+                if s > st['best']: st['best'] = s; st['split'] = ' '.join('I' if x == 'i' else x for x in parts + [w.text])
+                return
+            if len(parts) >= 3: return
+            parts.append(w.text)
+            c = C.get(p[b])
+            if b < n - 1 and p[b] in 'xcvbnm' and c:
+                down = min(max((taps[b][1] - c[1]) / SY, 0), 0.5)
+                walk(b + 1, f, cost + max(S['SPACE_MIN'], S['SPACE'] - S['SPACE_LOW'] * down), skipped + d(b, p[b]), spaces + 1)
+            if n >= 6 and b - a >= 2 and n - b >= 2: walk(b, f, cost + S['NOSPACE'], skipped, spaces)
+            parts.pop()
+    walk(0, 1e9, 0.0, 0.0, 0)
+    return st['best'], st['split']
 
 def newpass(p, n, d, french, best, bestScore):
     bestScore -= P['LONG'] * max(0, n - 5)

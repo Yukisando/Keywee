@@ -92,7 +92,8 @@ class KeyweeKeyboard : InputMethodService() {
                 startActivity(android.content.Intent(this, MainActivity::class.java)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             },
-            onClose = { hideShortcuts() })
+            onClose = { hideShortcuts() },
+            onPaste = { e -> hideShortcuts(); paste(e) })
         val ep = EmojiPanel(this, onPick = { e -> type(e) }, onBack = { backspace() }, onClose = { emoji?.close() })
         view = kb
         panel = sp
@@ -385,7 +386,7 @@ class KeyweeKeyboard : InputMethodService() {
     // ---- typing aid ----
     private var smart = false
     /** The last autocorrection: one backspace right after it brings your word back (and Keywee keeps that word). */
-    private class Fix(val typed: String, val fixed: String)
+    private class Fix(val typed: String, val fixed: String, val after: String)
     private var lastFix: Fix? = null
     private val mine: MutableSet<String> by lazy {
         getSharedPreferences("keywee", MODE_PRIVATE).getStringSet("myWords", emptySet())!!.toMutableSet()
@@ -408,8 +409,11 @@ class KeyweeKeyboard : InputMethodService() {
         return decoder.nextLetters(prefix, decoder.frenchWeight(before))
     }
 
-    /** On space: an unknown word whose taps fit a common word better becomes that word. Returns true if it did. */
-    private fun autocorrect(): Boolean {
+    /**
+     * On space (or a punctuation mark, or Enter: [after]): an unknown word whose taps fit a common word better becomes
+     * that word, [after] typed behind it. Returns true if it did.
+     */
+    private fun autocorrect(after: String = " "): Boolean {
         val v = view ?: return false
         if (!smart || draft != null || !decoder.ready) return false
         val ic = currentInputConnection ?: return false
@@ -428,13 +432,24 @@ class KeyweeKeyboard : InputMethodService() {
         val french = decoder.frenchWeight(head)
         val fix = if (word.lowercase() in mine) return false
             else if (decoder.known(word, mine)) decoder.accentFix(word, french) ?: return false
-            else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, v.wordTaps.toList(), centers, sx, sy, french) ?: return false }
+            else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, tapsFor(word, v.wordTaps, centers), centers, sx, sy, french) ?: return false }
         ic.beginBatchEdit()
         ic.deleteSurroundingText(word.length, 0)
-        ic.commitText("$fix ", 1)
+        ic.commitText(fix + after, 1)
         ic.endBatchEdit()
-        lastFix = Fix(word, fix)
+        lastFix = Fix(word, fix, after)
         return true
+    }
+
+    /**
+     * One tap per letter of [word]. The taps kept can miss some (a letter picked from a hold popup, a held backspace):
+     * those letters count as tapped right on their key, so the word still gets corrected.
+     */
+    private fun tapsFor(word: String, taps: List<PointF>, centers: Map<Char, PointF>): List<PointF> {
+        val plain = GlideDecoder.plainOf(word)
+        if (taps.size >= plain.length) return taps.takeLast(plain.length)
+        val missing = plain.length - taps.size
+        return plain.take(missing).map { centers[it] ?: PointF(0f, 0f) } + taps
     }
 
     // ---- suggestions: while a word is being typed, the top row offers words to finish it ----
@@ -444,6 +459,10 @@ class KeyweeKeyboard : InputMethodService() {
     private fun suggest() {
         val v = view ?: return
         val ic = currentInputConnection
+        // the copies show in the top row only while the field is empty (or you asked with the back arrow):
+        // typing, it stays calm. They are always in the Clipboard tab (hold Space).
+        val empty = draft == null && ic != null && ic.getTextBeforeCursor(64, 0).isNullOrBlank() && ic.getTextAfterCursor(64, 0).isNullOrBlank()
+        v.showCopies(empty || suggestOff)
         if (!smart || draft != null || dictating || pendingSpace || selStart != selEnd || ic == null) { v.showSuggestions(emptyList()); return }
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val word = currentWord(before)
@@ -453,7 +472,7 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     /** The back arrow in the top row: back to the copies (they stay until the next word). */
-    fun hideSuggestions() { suggestOff = true; view?.showSuggestions(emptyList()) }
+    fun hideSuggestions() { suggestOff = true; view?.showSuggestions(emptyList()); view?.showCopies(true) }
 
     /** A suggestion tapped: it replaces the word being typed, a space after it. */
     fun pickSuggestion(w: String) {
@@ -473,6 +492,12 @@ class KeyweeKeyboard : InputMethodService() {
         lastFix = null
         draft?.let { it.append(s); view?.invalidate(); return }
         val ic = currentInputConnection ?: return
+        // a punctuation mark ends the word like a space: fix it first ("comemnt?" → "comment?")
+        if (s.length == 1 && s[0] in ".,!?;:" && !pendingSpace && lastGlide == null && autocorrect(s)) {
+            view?.wordTaps?.clear()
+            lastSpace = 0
+            return
+        }
         // a letter right after a glided word starts a new word; punctuation sticks to it
         val text = if (pendingSpace && s.firstOrNull()?.isLetterOrDigit() == true) " $s" else s
         ic.commitText(text, 1)
@@ -514,9 +539,9 @@ class KeyweeKeyboard : InputMethodService() {
         lastFix = null
         lastSpace = 0
         // right after an autocorrection: your own word comes back, and Keywee leaves it alone from now on
-        if (fix != null && ic.getTextBeforeCursor(fix.fixed.length + 1, 0)?.toString() == fix.fixed + " ") {
+        if (fix != null && ic.getTextBeforeCursor(fix.fixed.length + fix.after.length, 0)?.toString() == fix.fixed + fix.after) {
             ic.beginBatchEdit()
-            ic.deleteSurroundingText(fix.fixed.length + 1, 0)
+            ic.deleteSurroundingText(fix.fixed.length + fix.after.length, 0)
             ic.commitText(fix.typed, 1)
             ic.endBatchEdit()
             mine += fix.typed.lowercase()
@@ -583,6 +608,8 @@ class KeyweeKeyboard : InputMethodService() {
     fun enter() {
         lastFix = null
         if (draft != null) { saveDraft(); return }
+        // Enter ends the word too: fix it before the message goes or the line breaks
+        if (!pendingSpace && lastGlide == null && autocorrect("")) lastFix = null
         pendingSpace = false
         lastGlide = null
         val a = action(currentInputEditorInfo)

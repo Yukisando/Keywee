@@ -117,7 +117,11 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private val prefWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
         if (key == "kbLift") { lift = p.getFloat("kbLift", 8f).coerceIn(0f, 40f) * dp; requestLayout() }
     }
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); prefs.registerOnSharedPreferenceChangeListener(prefWatch) }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        prefs.registerOnSharedPreferenceChangeListener(prefWatch)
+        requestApplyInsets()
+    }
     override fun onDetachedFromWindow() { prefs.unregisterOnSharedPreferenceChangeListener(prefWatch); super.onDetachedFromWindow() }
 
     private val font: Typeface = try {
@@ -206,6 +210,9 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         shiftHeld = false
         alts = emptyList()
         cancelAll()
+        // the gesture bar's height again: a keyboard made anew (light/dark switch) may not have been told yet
+        rootWindowInsets?.let { bottomInset(it) }?.takeIf { it > 0 }?.let { navInset = it }
+        requestApplyInsets()
         requestLayout()
         invalidate()
     }
@@ -218,23 +225,38 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
 
     fun showAlts(list: List<String>) { alts = list; invalidate() }
     fun showSuggestions(list: List<String>) { if (list != sugg) { sugg = list; invalidate() } }
+    /** Whether the top row may show the copies (the field is empty): else it stays empty between suggestions. */
+    private var copies = true
+    fun showCopies(on: Boolean) { if (on != copies) { copies = on; invalidate() } }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        // the larger of the navigation bar and the zone where a swipe-up goes home: touches there are the system's
-        val bottom = if (Build.VERSION.SDK_INT >= 30) maxOf(
-            insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
-            insets.getInsets(WindowInsets.Type.tappableElement()).bottom,
-            insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom)
-        else @Suppress("DEPRECATION") maxOf(insets.systemWindowInsetBottom,
-            if (Build.VERSION.SDK_INT >= 29) insets.mandatorySystemGestureInsets.bottom else 0)
+        val bottom = bottomInset(insets)
         android.util.Log.i("KeyweeInsets", "bottom=$bottom dp=$dp")
         if (bottom != navInset) { navInset = bottom; requestLayout() }
         return insets
     }
 
+    /** The larger of the navigation bar and the zone where a swipe-up goes home: touches there are the system's. */
+    private fun bottomInset(insets: WindowInsets) = if (Build.VERSION.SDK_INT >= 30) maxOf(
+            insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+            insets.getInsets(WindowInsets.Type.tappableElement()).bottom,
+            insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom)
+        else @Suppress("DEPRECATION") maxOf(insets.systemWindowInsetBottom,
+            if (Build.VERSION.SDK_INT >= 29) insets.mandatorySystemGestureInsets.bottom else 0)
+
+    /**
+     * Room kept for the gesture bar. Now and then Android tells the keyboard 0 (seen on the S24, 2026-12-11) and the
+     * bottom row sat on the bar: upright, 0 is never right, so the system's own navigation bar height stands in.
+     */
+    private val navRoom: Int get() {
+        if (navInset > 0 || resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) return navInset
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id != 0) resources.getDimensionPixelSize(id) else (24 * dp).toInt()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (stripH + rowH * 4 + 8 * dp + lift).toInt() + navInset)
+        setMeasuredDimension(w, (stripH + rowH * 4 + 8 * dp + lift).toInt() + navRoom)
     }
 
     /** Height of the key area (where the shortcuts panel goes). */
@@ -338,8 +360,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
             acceptAim()
             pendingAim = use.text[0] to PointF((p.downX - use.rect.centerX()) / use.rect.width(), (p.downY - use.rect.centerY()) / rowH)
             wordTaps += PointF(p.downX, p.downY)
-        } else { acceptAim(); wordTaps.clear() }
-        commitChar(use.text)
+            commitChar(use.text)
+        } else {
+            // a sign ends the word: autocorrect still needs its taps while the sign goes in
+            acceptAim()
+            commitChar(use.text)
+            wordTaps.clear()
+        }
     }
 
     // the emoji key: a round smiley in the key's ink, Cooldown-weight stroke
@@ -595,7 +622,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 chips += if (glided) Chip(null, a, r) else Chip(null, null, r, sug = a)
                 x += w + 6 * dp
             }
-        } else {
+        } else if (copies) {
             val recent = Hub.recentClips
             text.textSize = 13 * dp
             if (recent.isEmpty()) {
@@ -662,15 +689,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         chips += Chip(null, null, r, "mic")
     }
 
-    private fun thumb(e: Hub.Recent): Bitmap? {
-        e.thumb?.let { return it }
-        val b = e.item.image ?: return null
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(b, 0, b.size, o)
-        var sample = 1
-        while (o.outHeight / (sample * 2) >= 96) sample *= 2
-        return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = sample }).also { e.thumb = it }
-    }
+    private fun thumb(e: Hub.Recent): Bitmap? = e.thumbnail()
 
     private fun drawPopup(canvas: Canvas, p: Popup) {
         fill.color = faded(0xFF000000.toInt(), if (dark) 0x66 else 0x26)
@@ -947,8 +966,12 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         val pop = popup
         if (pop != null && pop.ptr == id) {
             popup = null
-            wordTaps.clear(); pendingAim = null
-            commitChar(pop.options[pop.sel], already = true)
+            pendingAim = null
+            val picked = pop.options[pop.sel]
+            // an accent (é on e) stays part of the word, tapped on its key; anything else ends it
+            if (picked.length == 1 && picked[0].isLetter()) p.key?.let { wordTaps += PointF(it.rect.centerX(), it.rect.centerY()) }
+            commitChar(picked, already = true)
+            if (!(picked.length == 1 && picked[0].isLetter())) wordTaps.clear()
             invalidate()
             return
         }

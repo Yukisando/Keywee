@@ -54,6 +54,14 @@ class GlideDecoder(context: Context) {
                         buckets.getOrPut(bucket(word.keys.first(), word.keys.last())) { ArrayList() }.add(word)
                     }
                 }
+                // FrequencyWords has no one-letter words: the ones a run-together sentence needs (il y a, à demain, I mean)
+                for ((t, fr, en) in listOf(Triple("a", 13.3f, 13.3f), Triple("à", 13.1f, 0f), Triple("y", 11.8f, 0f), Triple("i", 0f, 13.9f))) {
+                    if (t in byText) continue
+                    val word = Word(t, keysOf(t), fr, en)
+                    byText[t] = word
+                    byLen.getOrPut(1) { ArrayList() }.add(word)
+                    if (word.plain != t) dressed.getOrPut(word.plain) { ArrayList() }.add(word)
+                }
                 val all = byText.values.filter { it.plain.isNotEmpty() }.sortedBy { it.plain }.toTypedArray()
                 val fr = DoubleArray(all.size + 1); val en = DoubleArray(all.size + 1)
                 for (i in all.indices) {
@@ -73,6 +81,8 @@ class GlideDecoder(context: Context) {
         private const val SIGMA = 0.32f    // how far (in key widths) a trace may stray before a word loses out
         private const val FREQ = 0.22f     // weight of how common a word is (per natural-log step)
         private const val NEAR = 1.15f     // a letter counts as visited within this many key widths
+        /** French elisions, written with an apostrophe before the next word (c'est, j'ai, qu'il). */
+        private val ELISIONS = setOf("c", "d", "j", "l", "m", "n", "s", "t", "qu", "jusqu", "lorsqu", "puisqu")
 
         /** The keys a word is typed with: accents dropped, ligatures split, double letters merged. */
         fun keysOf(w: String): String {
@@ -315,47 +325,60 @@ class GlideDecoder(context: Context) {
             if (bonus - cost > bestScore) { bestScore = bonus - cost; best = w }
         }
         // words run together, up to four: a letter above the space bar hit instead of it, as often as it happened
-        // ("bonjournca" → "bonjour ça", "surndenmanger" → "sur de manger"), or the space missed altogether
-        // ("thankyou" → "thank you"). Every part must be a word as typed.
+        // ("bonjournca" → "bonjour ça", "ilnyna" → "il y a", "cnestnbon" → "c'est bon"), or the space missed
+        // altogether ("thankyou" → "thank you"). Every part must be a word as typed. Tuned offline with
+        // tools/autocorrect_tune.py (2026-12-11).
         var split: String? = null
         if (n >= 4) {
+            fun pick(ws: List<Word>) = ws.maxByOrNull { it.freq(french) }?.takeIf { it.freq(french) >= 3.5f }
             fun word(from: Int, to: Int): Word? {
-                if (to - from < 1) return null
                 val pl = p.substring(from, to)
-                if (pl.length == 1 && pl !in setOf("a", "y")) return null // à, y; not stray single letters
-                val w = listOfNotNull(byText[pl]).plus(dressed[pl].orEmpty()).maxByOrNull { it.freq(french) } ?: return null
-                return w.takeIf { it.freq(french) >= 5f }
+                // one-letter words: à, a, y in French, I in English; never a stray letter, never in a short string
+                if (pl.length == 1 && (n < 5 || pl !in setOf("a", "y", "i") || (pl == "i" && french > 0.5f) || (pl == "y" && french < 0.3f))) return null
+                return pick(listOfNotNull(byText[pl]) + dressed[pl].orEmpty())
+            }
+            // c n est → c'est: an elision, the letter tapped for the space, the rest of the word
+            fun elided(from: Int, at: Int, to: Int) = pick(dressed[p.substring(from, at) + p.substring(at + 1, to)].orEmpty().filter { '\'' in it.text })
+            // a tap on the space bar's row of letters, low on its key, may have been meant for space
+            fun spaceCost(i: Int): Float? {
+                val c = centers[p[i]] ?: return null
+                if (i >= n - 1 || p[i] !in "xcvbnm") return null
+                val down = ((taps[i].y - c.y) / sy).coerceIn(0f, 0.5f)
+                return maxOf(0.3f, 1.4f - 2.4f * down)
             }
             val all = (0 until n).sumOf { d(it, p[it]).toDouble() }.toFloat()
             val parts = ArrayList<String>()
             var budget = 5000
-            // [from] starts the next word; [rarest] is the least common word so far, [cost] what the spaces cost,
-            // [skipped] the aim cost of the letters taken as spaces (no longer part of any word)
-            fun walk(from: Int, rarest: Float, cost: Float, skipped: Float) {
+            // [from] starts the next word; [rarest] is the least common word so far (very common ones capped, so
+            // "si te" can't beat "site"), [cost] what the spaces cost, [skipped] the aim cost of the letters taken
+            // as spaces (no longer part of any word), [spaces] how many letters were
+            lateinit var walk: (Int, Float, Float, Float, Int) -> Unit
+            fun step(from: Int, to: Int, w: Word, rarest: Float, cost: Float, skipped: Float, elision: Boolean, spaces: Int) {
+                val f = minOf(rarest, w.freq(french), 8.5f)
+                val text = if (w.text == "i") "I" else w.text
+                if (to == n) {
+                    if (parts.isEmpty() && !elision) return
+                    val s = 0.8f * f + (if (spaces > 0) 1.2f else 0f) - (all - skipped) - cost
+                    if (s > bestScore) { bestScore = s; best = null; split = (parts + text).joinToString(" ") }
+                    return
+                }
+                if (parts.size >= 3) return
+                parts += text
+                spaceCost(to)?.let { walk(to + 1, f, cost + it, skipped + d(to, p[to]), spaces + 1) }
+                // or no space at all between two words of 2+ letters
+                if (n >= 6 && to - from >= 2 && n - to >= 2) walk(to, f, cost + 2.5f, skipped, spaces)
+                parts.removeAt(parts.size - 1)
+            }
+            walk = { from, rarest, cost, skipped, spaces ->
                 for (to in from + 1..n) {
-                    if (--budget < 0) return
-                    val w = word(from, to) ?: continue
-                    val f = minOf(rarest, w.freq(french))
-                    if (to == n) {
-                        if (parts.isEmpty()) continue
-                        val s = 0.8f * f - (all - skipped) - cost
-                        if (s > bestScore) { bestScore = s; best = null; split = (parts + w.text).joinToString(" ") }
-                        continue
+                    if (--budget < 0) break
+                    if (p.substring(from, to) in ELISIONS) spaceCost(to)?.let { sc ->
+                        for (end in to + 2..n) elided(from, to, end)?.let { step(from, end, it, rarest, cost + sc, skipped + d(to, p[to]), true, spaces + 1) }
                     }
-                    if (parts.size >= 3) continue
-                    parts += w.text
-                    // a tap on the space bar's row of letters, low on its key, may have been meant for space
-                    val c = centers[p[to]]
-                    if (to < n - 1 && p[to] in "xcvbnm" && c != null) {
-                        val down = ((taps[to].y - c.y) / sy).coerceIn(0f, 0.5f)
-                        walk(to + 1, f, cost + maxOf(0.3f, 1.0f - 1.6f * down), skipped + d(to, p[to]))
-                    }
-                    // or no space at all between two words of 2+ letters
-                    if (n >= 6 && to - from >= 2 && n - to >= 2) walk(to, f, cost + 2f, skipped)
-                    parts.removeAt(parts.size - 1)
+                    word(from, to)?.let { step(from, to, it, rarest, cost, skipped, false, spaces) }
                 }
             }
-            walk(0, Float.MAX_VALUE, 0f, 0f)
+            walk(0, Float.MAX_VALUE, 0f, 0f, 0)
         }
         // Longer words: several slips at once, like Gboard ("atenzik" → "attention": a doubled letter and the last one
         // never tapped, two near misses). A weighted edit distance against words one letter shorter (two from 8

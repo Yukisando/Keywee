@@ -24,7 +24,20 @@ object Hub {
     private val recent = ArrayDeque<String>()
 
     /** A recent copy (phone or PC), for the keyboard's top row. Memory only: gone when the app process ends. */
-    class Recent(val item: ClipItem, val fromPc: String?) { @Volatile var thumb: android.graphics.Bitmap? = null }
+    class Recent(val item: ClipItem, val fromPc: String?) {
+        @Volatile var thumb: android.graphics.Bitmap? = null
+        /** A small copy of the picture (about 96 px high), made once. Null for text. */
+        fun thumbnail(): android.graphics.Bitmap? {
+            thumb?.let { return it }
+            val b = item.image ?: return null
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+            var sample = 1
+            while (o.outHeight / (sample * 2) >= 96) sample *= 2
+            return android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.also { thumb = it }
+        }
+    }
     private val history = ArrayDeque<Recent>()
     val recentClips: List<Recent> get() = synchronized(history) { history.toList() }
 
@@ -33,7 +46,9 @@ object Hub {
             if (history.firstOrNull()?.item?.hash == item.hash) return
             history.removeAll { it.item.hash == item.hash }
             history.addFirst(Recent(item, from))
-            while (history.size > 6) history.removeLast()
+            // the Clipboard tab lists up to 20; pictures are heavy, so only the 6 latest are kept
+            while (history.size > 20) history.removeLast()
+            history.filter { it.item.image != null }.drop(6).forEach { history.remove(it) }
         }
         changed()
     }
