@@ -341,8 +341,9 @@ class GlideDecoder(context: Context) {
             fun elided(from: Int, at: Int, to: Int) = pick(dressed[p.substring(from, at) + p.substring(at + 1, to)].orEmpty().filter { '\'' in it.text })
             // a tap on the space bar's row of letters, low on its key, may have been meant for space
             fun spaceCost(i: Int): Float? {
-                val c = centers[p[i]] ?: return null
+                // bounds first: an elision ending the string ("mouans" → mou a·s) asks about the letter after the last
                 if (i >= n - 1 || p[i] !in "xcvbnm") return null
+                val c = centers[p[i]] ?: return null
                 val down = ((taps[i].y - c.y) / sy).coerceIn(0f, 0.5f)
                 return maxOf(0.3f, 1.4f - 2.4f * down)
             }
