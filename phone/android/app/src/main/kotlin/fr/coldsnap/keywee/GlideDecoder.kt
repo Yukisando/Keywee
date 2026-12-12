@@ -280,9 +280,10 @@ class GlideDecoder(context: Context) {
 
     /**
      * How likely each letter a..z is to come next after [prefix] (tapped letters of the word so far), for someone
-     * writing French with weight [french]. Null when no known word starts that way.
+     * writing French with weight [french]. Your own words ([mine], as tapped) count too: a word you taught Keywee
+     * (Mouans) keeps its letters even where the list knows nothing like it. Null when no word starts that way.
      */
-    fun nextLetters(prefix: String, french: Float): FloatArray? {
+    fun nextLetters(prefix: String, french: Float, mine: List<String> = emptyList()): FloatArray? {
         if (!ready) return null
         val out = FloatArray(26)
         var total = 0.0
@@ -293,8 +294,18 @@ class GlideDecoder(context: Context) {
             out[c] = w.toFloat(); total += w
             lo = hi
         }
-        if (total <= 0) return null
-        for (c in 0 until 26) out[c] = (out[c] / total).toFloat()
+        val own = FloatArray(26)
+        var owned = 0
+        for (w in mine) if (w.length > prefix.length && w.startsWith(prefix)) {
+            val c = w[prefix.length] - 'a'
+            if (c in 0..25) { own[c]++; owned++ }
+        }
+        if (total <= 0 && owned == 0) return null
+        for (c in 0 until 26) {
+            val dict = if (total > 0) (out[c] / total).toFloat() else 0f
+            val yours = if (owned > 0) own[c] / owned else 0f
+            out[c] = when { owned == 0 -> dict; total <= 0 -> yours; else -> 0.6f * dict + 0.4f * yours }
+        }
         return out
     }
 

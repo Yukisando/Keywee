@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -125,7 +126,7 @@ class KeyweeKeyboard : InputMethodService() {
             InputType.TYPE_TEXT_VARIATION_URI)
         lastFix = null
         // Settings may have reset what Keywee learnt
-        mine.clear(); mine.addAll(getSharedPreferences("keywee", MODE_PRIVATE).getStringSet("myWords", emptySet())!!)
+        words.reload()
         panel?.visibility = View.GONE
         emoji?.visibility = View.GONE
         draft = null
@@ -388,9 +389,9 @@ class KeyweeKeyboard : InputMethodService() {
     /** The last autocorrection: one backspace right after it brings your word back (and Keywee keeps that word). */
     private class Fix(val typed: String, val fixed: String, val after: String)
     private var lastFix: Fix? = null
-    private val mine: MutableSet<String> by lazy {
-        getSharedPreferences("keywee", MODE_PRIVATE).getStringSet("myWords", emptySet())!!.toMutableSet()
-    }
+    private val words by lazy { MyWords(this) }
+    /** Words autocorrect never changes: the ones you taught Keywee, and every word of your shortcuts. */
+    private fun guarded(): Set<String> = words.learnt + Shortcuts.words(this)
 
     /** The letters of the word being typed (after the last space or sign), as tapped. */
     private fun currentWord(before: String): String {
@@ -406,7 +407,7 @@ class KeyweeKeyboard : InputMethodService() {
         val word = if (pendingSpace) "" else currentWord(before)
         val prefix = GlideDecoder.plainOf(word)
         if (word.isNotEmpty() && prefix.isEmpty()) return null
-        return decoder.nextLetters(prefix, decoder.frenchWeight(before))
+        return safe(null) { decoder.nextLetters(prefix, decoder.frenchWeight(before), words.plains()) }
     }
 
     /**
@@ -414,6 +415,28 @@ class KeyweeKeyboard : InputMethodService() {
      * that word, [after] typed behind it. Returns true if it did.
      */
     private fun autocorrect(after: String = " "): Boolean {
+        // a bug in the guesswork must never take the keyboard down: the word then just stays as typed
+        val fixed = safe(false) { fixWord(after) }
+        if (!fixed) safe(Unit) { kept() }
+        return fixed
+    }
+
+    /** Runs [f]; if it throws, logs it and returns [fallback] instead of crashing the keyboard (and the app you type in). */
+    private inline fun <T> safe(fallback: T, f: () -> T): T =
+        try { f() } catch (e: Exception) { Log.w("Keywee", "typing aid failed", e); fallback }
+
+    /** The word just finished stays as you typed it: count it (an unknown word typed twice gets learnt). */
+    private fun kept() {
+        if (!smart || draft != null || !decoder.ready) return
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: return
+        val word = currentWord(before)
+        if (word.length < 2) return
+        val head = before.substring(0, before.length - word.length)
+        if (head.endsWith("'") || head.endsWith("’") || head.lastOrNull()?.isLetterOrDigit() == true) return // aujourd'hui, a2b
+        words.typed(word, unknown = !decoder.known(word, emptySet()) && word.lowercase() !in Shortcuts.words(this))
+    }
+
+    private fun fixWord(after: String): Boolean {
         val v = view ?: return false
         if (!smart || draft != null || !decoder.ready) return false
         val ic = currentInputConnection ?: return false
@@ -425,11 +448,12 @@ class KeyweeKeyboard : InputMethodService() {
         if (head.endsWith("'") || head.endsWith("’")) {
             // aujourd'hui: only after a plain elision (d', l', j'...) is the part after the apostrophe a word of its own
             val token = Regex("[\\p{L}'’]+$").find(before)?.value.orEmpty()
-            if (decoder.known(token, mine)) return false
+            if (decoder.known(token, guarded())) return false
             val el = token.lowercase().substringBefore('\'').substringBefore('’')
             if (el !in setOf("d", "l", "j", "n", "s", "qu", "m", "t", "c", "jusqu", "lorsqu", "puisqu")) return false
         }
         val french = decoder.frenchWeight(head)
+        val mine = guarded()
         val fix = if (word.lowercase() in mine) return false
             else if (decoder.known(word, mine)) decoder.accentFix(word, french) ?: return false
             else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, tapsFor(word, v.wordTaps, centers), centers, sx, sy, french) ?: return false }
@@ -457,6 +481,7 @@ class KeyweeKeyboard : InputMethodService() {
     private var suggestOff = false
 
     private fun suggest() {
+        keepChip = null
         val v = view ?: return
         val ic = currentInputConnection
         // the copies show in the top row only while the field is empty (or you asked with the back arrow):
@@ -467,8 +492,33 @@ class KeyweeKeyboard : InputMethodService() {
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val word = currentWord(before)
         if (word.isEmpty()) suggestOff = false
+        keepChip = null
         if (word.isEmpty() || suggestOff) { v.showSuggestions(emptyList()); return }
-        v.showSuggestions(decoder.complete(word, decoder.frenchWeight(before.dropLast(word.length))))
+        val list = safe(emptyList()) { suggestionsFor(word, before.dropLast(word.length)) }
+        v.showSuggestions(list, keepChip)
+    }
+
+    /** The word as typed, offered when Keywee doesn't know it: tapping it keeps it and teaches it. */
+    private var keepChip: String? = null
+
+    /** Your shortcuts that start with [word] first, then (for an unknown word) the word as typed, then words that finish it. */
+    private fun suggestionsFor(word: String, head: String): List<String> {
+        val shortcuts = Shortcuts.starting(this, word).take(2)
+        val finish = words.complete(word) + decoder.complete(word, decoder.frenchWeight(head))
+        val elided = head.endsWith("'") || head.endsWith("’")
+        // only once nothing Keywee knows finishes it: while you are still on the way to a word, the row stays useful
+        if (decoder.ready && !elided && word.length >= 2 && finish.isEmpty() && !decoder.known(word, guarded())) keepChip = word
+        val out = ArrayList<String>()
+        for (w in shortcuts + listOfNotNull(keepChip) + finish) if (out.none { it.equals(w, true) }) out += w
+        return out.take(3)
+    }
+
+    /** A learnt word held in the top row: Keywee forgets it. False if it isn't one of yours. */
+    fun forgetSuggestion(w: String): Boolean {
+        if (!words.isLearnt(w) || !words.forget(w)) return false
+        Toast.makeText(this, "Keywee forgot \"$w\"", Toast.LENGTH_SHORT).show()
+        suggest()
+        return true
     }
 
     /** The back arrow in the top row: back to the copies (they stay until the next word). */
@@ -477,6 +527,12 @@ class KeyweeKeyboard : InputMethodService() {
     /** A suggestion tapped: it replaces the word being typed, a space after it. */
     fun pickSuggestion(w: String) {
         val ic = currentInputConnection ?: return
+        when {
+            w == keepChip -> words.learn(w)
+            w in Shortcuts.list(this) -> Shortcuts.used(this, w)
+            words.isLearnt(w) -> words.typed(w, unknown = false)
+        }
+        keepChip = null
         val word = currentWord(ic.getTextBeforeCursor(64, 0)?.toString().orEmpty())
         ic.beginBatchEdit()
         ic.deleteSurroundingText(word.length, 0)
@@ -544,8 +600,7 @@ class KeyweeKeyboard : InputMethodService() {
             ic.deleteSurroundingText(fix.fixed.length + fix.after.length, 0)
             ic.commitText(fix.typed, 1)
             ic.endBatchEdit()
-            mine += fix.typed.lowercase()
-            getSharedPreferences("keywee", MODE_PRIVATE).edit().putStringSet("myWords", mine.toSet()).apply()
+            words.learn(fix.typed)
             return
         }
         view?.showAlts(emptyList())
@@ -626,7 +681,7 @@ class KeyweeKeyboard : InputMethodService() {
     }
 
     private fun glideDecode(trace: List<PointF>, centers: Map<Char, PointF>, keyW: Float, case: (String) -> String, before: String) {
-        val words = decoder.decode(trace, centers, keyW, decoder.frenchWeight(before)).map(case)
+        val words = safe(emptyList()) { decoder.decode(trace, centers, keyW, decoder.frenchWeight(before)).map(case) }
         main.post {
             if (words.isEmpty()) {
                 if (!decoder.ready) Toast.makeText(this, "Glide typing is still loading its words", Toast.LENGTH_SHORT).show()

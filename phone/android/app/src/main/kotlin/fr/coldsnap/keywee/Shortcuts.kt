@@ -27,13 +27,33 @@ import org.json.JSONArray
 object Shortcuts {
     private fun prefs(c: Context) = c.getSharedPreferences("keywee", Context.MODE_PRIVATE)
 
+    // read once, then kept until the list changes (the keyboard asks on every letter)
+    private var cache: List<String>? = null
+    private var wordCache: Set<String>? = null
+
     fun list(c: Context): List<String> {
-        val raw = prefs(c).getString("shortcuts", null) ?: return emptyList()
-        return try { JSONArray(raw).let { a -> List(a.length()) { a.getString(it) } } } catch (_: Exception) { emptyList() }
+        cache?.let { return it }
+        val raw = prefs(c).getString("shortcuts", null)
+        val l = if (raw == null) emptyList() else try { JSONArray(raw).let { a -> List(a.length()) { a.getString(it) } } } catch (_: Exception) { emptyList() }
+        cache = l
+        return l
     }
 
-    private fun save(c: Context, items: List<String>) =
+    private fun save(c: Context, items: List<String>) {
+        cache = items; wordCache = null
         prefs(c).edit().putString("shortcuts", JSONArray(items).toString()).apply()
+    }
+
+    /** Every word inside your shortcuts, lowercase: autocorrect never touches them ("soht" stays "soht"). */
+    fun words(c: Context): Set<String> = wordCache ?: list(c).flatMap { s ->
+        Regex("[\\p{L}'’]+").findAll(s.lowercase()).map { it.value.trim('\'', '’') }.filter { it.isNotEmpty() }.toList()
+    }.toSet().also { wordCache = it }
+
+    /** Shortcuts that start with the word being typed (2 letters at least), most recently used first. */
+    fun starting(c: Context, typed: String): List<String> {
+        if (typed.length < 2) return emptyList()
+        return list(c).filter { it.length >= typed.length && it.startsWith(typed, ignoreCase = true) }
+    }
 
     fun add(c: Context, s: String) {
         val t = s.trim()

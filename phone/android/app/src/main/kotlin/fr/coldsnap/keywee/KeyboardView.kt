@@ -224,7 +224,11 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     }
 
     fun showAlts(list: List<String>) { alts = list; invalidate() }
-    fun showSuggestions(list: List<String>) { if (list != sugg) { sugg = list; invalidate() } }
+    /** [keep]: the word as you typed it, shown in quotes (Keywee doesn't know it; a tap keeps and learns it). */
+    fun showSuggestions(list: List<String>, keep: String? = null) {
+        if (list != sugg || keep != suggKeep) { sugg = list; suggKeep = keep; invalidate() }
+    }
+    private var suggKeep: String? = null
     /** Whether the top row may show the copies (the field is empty): else it stays empty between suggestions. */
     private var copies = true
     fun showCopies(on: Boolean) { if (on != copies) { copies = on; invalidate() } }
@@ -616,7 +620,8 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 canvas.drawRoundRect(r, h / 2, h / 2, fill)
                 text.color = ink
                 val size = text.textSize
-                val shown = fit(a, w - 14 * dp)
+                val label = a.replace(Regex("\\s+"), " ").trim()
+                val shown = fit(if (!glided && a == suggKeep) "“$label”" else label, w - 14 * dp)
                 canvas.drawText(shown, r.centerX(), r.centerY() - (text.descent() + text.ascent()) / 2, text)
                 text.textSize = size
                 chips += if (glided) Chip(null, a, r) else Chip(null, null, r, sug = a)
@@ -729,6 +734,11 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                 if (y < stripH && e.actionMasked == MotionEvent.ACTION_DOWN) {
                     chipDown = chips.firstOrNull { it.rect.contains(x, y) }
                     chipX = x; chipY = y
+                    // hold a word you taught Keywee: it forgets it
+                    chipDown?.sug?.let { w ->
+                        val c = chipDown
+                        handler.postDelayed({ if (chipDown === c && ime.forgetSuggestion(w)) { haptic(); chipDown = null; invalidate() } }, 500)
+                    }
                     invalidate()
                     return true
                 }

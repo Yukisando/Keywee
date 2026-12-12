@@ -221,7 +221,9 @@ class SettingsSheet extends StatelessWidget {
               Text(
                 'Keywee learns where you really tap on each key and favours the letters that fit the word you are typing. '
                 'On space, a word it does not know becomes the closest common word; one backspace right after brings yours '
-                'back, and Keywee keeps it. Slide left from backspace to delete words, slide on space to move the cursor.',
+                'back, and Keywee keeps it. It also learns a word you tap “as typed” in the top row, or type twice; hold a '
+                'learnt word in the top row to forget it. Words in your shortcuts are never corrected. '
+                'Slide left from backspace to delete words, slide on space to move the cursor.',
                 style: caption,
               ),
               Align(

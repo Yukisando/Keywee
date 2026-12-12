@@ -180,7 +180,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "forgetTyping" -> {
-                    getSharedPreferences("keywee", Context.MODE_PRIVATE).edit().remove("aim").remove("myWords").apply()
+                    getSharedPreferences("keywee", Context.MODE_PRIVATE).edit().remove("aim").remove("myWords").remove("lexicon").apply()
                     result.success(null)
                 }
                 "buzz" -> {
