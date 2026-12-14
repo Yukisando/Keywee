@@ -739,6 +739,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
                         val c = chipDown
                         handler.postDelayed({ if (chipDown === c && ime.forgetSuggestion(w)) { haptic(); chipDown = null; invalidate() } }, 500)
                     }
+                    // hold a copy still (pulling it is a drag): it leaves your copies
+                    chipDown?.entry?.let { entry ->
+                        val c = chipDown
+                        handler.postDelayed({
+                            if (chipDown === c) { haptic(); chipDown = null; Hub.forget(entry); ime.removedCopy(); invalidate() }
+                        }, 500)
+                    }
                     invalidate()
                     return true
                 }

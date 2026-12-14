@@ -264,7 +264,15 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
         }, cardParams(50f))
     }
 
-    /** Your recent copies, newest first: tap one to put it in the field. */
+    /** Hold a copy: it leaves the list. */
+    private fun View.forgetOnHold(e: Hub.Recent) = setOnLongClickListener {
+        Hub.forget(e)
+        android.widget.Toast.makeText(context, "Removed from your copies", android.widget.Toast.LENGTH_SHORT).show()
+        fillClips()
+        true
+    }
+
+    /** Your recent copies, newest first: tap one to put it in the field; hold one to remove it. */
     private fun fillClips() {
         list.removeAllViews()
         val dp = look.dp
@@ -286,6 +294,7 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
                         contentDescription = "Copied picture"
                     }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
                     asCard { onPaste(e) }
+                    forgetOnHold(e)
                 }, cardParams(84f))
                 continue
             }
@@ -299,6 +308,7 @@ class ShortcutPanel(context: Context, private val onPick: (String) -> Unit, priv
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
                 asCard { onPaste(e) }
+                forgetOnHold(e)
                 minHeight = (50 * dp).toInt()
             }, cardParams(0f).apply { height = ViewGroup.LayoutParams.WRAP_CONTENT })
         }

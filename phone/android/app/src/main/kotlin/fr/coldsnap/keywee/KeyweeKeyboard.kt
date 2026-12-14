@@ -562,6 +562,9 @@ class KeyweeKeyboard : InputMethodService() {
         return out.take(3)
     }
 
+    /** A copy held in the top row or the Clipboard tab: it was taken off the list. */
+    fun removedCopy() = Toast.makeText(this, "Removed from your copies", Toast.LENGTH_SHORT).show()
+
     /** A learnt word held in the top row: Keywee forgets it. False if it isn't one of yours. */
     fun forgetSuggestion(w: String): Boolean {
         if (!words.isLearnt(w) || !words.forget(w)) return false

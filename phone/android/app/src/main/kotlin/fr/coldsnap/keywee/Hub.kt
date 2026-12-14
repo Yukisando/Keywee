@@ -52,6 +52,15 @@ object Hub {
         }
         changed()
     }
+    /**
+     * A copy held in the top row or the Clipboard tab: it leaves the list. Its hash stays remembered, so the PC's
+     * catch-up or an echo can't bring it back; copying it again does.
+     */
+    fun forget(e: Recent) {
+        synchronized(history) { history.removeAll { it.item.hash == e.item.hash } }
+        changed()
+    }
+
     private val main = Handler(Looper.getMainLooper())
     @Volatile var lastClipNote: String? = null; private set
     @Volatile private var running = false
