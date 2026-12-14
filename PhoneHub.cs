@@ -13,10 +13,13 @@ namespace Keywee;
 //                4 key (ushort virtual-key, bool up), 11 typed text (string)
 //   both ways:   5 clipboard text (string), 10 clipboard image (PNG, rest of the frame), 12 device name (string),
 //                13 ping (nothing; keeps a sleeping Wi-Fi link honest)
+//                14 latest copy, sent once when a phone connects: u8 kind (0 text, 1 PNG), i32 age in seconds, then
+//                   the text (string) or the PNG (rest of the frame). Copies made while no phone was connected reach
+//                   it this way; the phone drops what it has already seen. Older phones ignore it.
 sealed class PhoneHub
 {
     public const int PortOffset = 2;
-    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MImage = 10, MText = 11, MName = 12, MPing = 13;
+    const byte MMove = 1, MButton = 2, MWheel = 3, MKey = 4, MClip = 5, MImage = 10, MText = 11, MName = 12, MPing = 13, MLatest = 14;
 
     public sealed class Phone(TcpClient client, byte[] tx, byte[] rx) : IDisposable
     {
@@ -38,6 +41,8 @@ sealed class PhoneHub
     volatile TcpListener? _listener;
     int _port;
     IPAddress? _listenOn;
+    // the last copy shared with phones (text or PNG) and when, replayed to a phone when it (re)connects
+    volatile Tuple<string?, byte[]?, DateTime>? _latest;
 
     public event Action? PhonesChanged;
     public event Action<Phone, string>? ClipboardReceived;
@@ -65,8 +70,30 @@ sealed class PhoneHub
         foreach (var p in Phones) Drop(p);
     }
 
-    public void SendClipboard(string text, Phone? except = null) => Broadcast(MClip, w => w.Write(text), except);
-    public void SendImage(byte[] png, Phone? except = null) => Broadcast(MImage, w => w.Write(png), except);
+    public void SendClipboard(string text, Phone? except = null)
+    {
+        _latest = Tuple.Create<string?, byte[]?, DateTime>(text, null, DateTime.UtcNow);
+        Broadcast(MClip, w => w.Write(text), except);
+    }
+
+    public void SendImage(byte[] png, Phone? except = null)
+    {
+        _latest = Tuple.Create<string?, byte[]?, DateTime>(null, png, DateTime.UtcNow);
+        Broadcast(MImage, w => w.Write(png), except);
+    }
+
+    static byte[]? LatestFrame(Tuple<string?, byte[]?, DateTime>? latest)
+    {
+        if (latest == null) return null;
+        var (text, png, at) = latest;
+        int age = (int)Math.Clamp((DateTime.UtcNow - at).TotalSeconds, 0, int.MaxValue);
+        return Plain(MLatest, w =>
+        {
+            w.Write((byte)(text != null ? 0 : 1));
+            w.Write(age);
+            if (text != null) w.Write(text); else w.Write(png!);
+        });
+    }
 
     void Broadcast(byte type, Action<BinaryWriter> body, Phone? except)
     {
@@ -148,6 +175,7 @@ sealed class PhoneHub
         catch { p.Dispose(); return; }
         lock (_lock) _phones.Add(p);
         p.Out.Writer.TryWrite(Plain(MName, w => w.Write(Environment.MachineName)));
+        if (LatestFrame(_latest) is { } latest) p.Out.Writer.TryWrite(latest);
         _ = Task.Run(() => WriteLoop(p));
         _ = Task.Run(() => ReadLoop(p));
         PhonesChanged?.Invoke();

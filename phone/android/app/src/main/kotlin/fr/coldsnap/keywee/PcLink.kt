@@ -1,5 +1,6 @@
 package fr.coldsnap.keywee
 
+import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -32,6 +33,12 @@ class PcLink(
     // One queue per connection: a writer left over from a dropped connection must not eat the next one's messages.
     @Volatile private var out = LinkedBlockingQueue<ByteArray>()
     private var wake = Object()
+    /** When the PC last sent anything (SystemClock.elapsedRealtime), to tell a live link from a dead socket. */
+    @Volatile private var lastRx = 0L
+    @Volatile private var checking = false
+    @Volatile private var wasUp = false
+    /** When the last connection came up (elapsedRealtime), 0 before the first. */
+    @Volatile var upSince = 0L; private set
 
     init { thread(name = "keywee-link-${pc.name}", isDaemon = true) { loop() } }
 
@@ -41,8 +48,29 @@ class PcLink(
         out.offer(ByteArray(0))
     }
 
-    /** Try again now (the app came to the front, Wi-Fi came back). */
-    fun poke() = synchronized(wake) { (wake as Object).notifyAll() }
+    /**
+     * Try again now (the keyboard or the app opened, Wi-Fi came back). A link that looks connected is checked too:
+     * after sleep or a Wi-Fi change the socket can be dead while it still says connected, and nothing would arrive
+     * until the 45 s read timeout. The PC answers a ping at once, so no answer within 3 s means: dial again now.
+     */
+    fun poke() {
+        synchronized(wake) { (wake as Object).notifyAll() }
+        if (state != State.Connected || checking) return
+        val s = socket ?: return
+        val asked = SystemClock.elapsedRealtime()
+        if (asked - lastRx < 2000) return // heard from it just now
+        checking = true
+        out.offer(Protocol.Msg(Protocol.M_PING).bytes())
+        thread(isDaemon = true) {
+            try {
+                Thread.sleep(3000)
+                if (lastRx < asked && socket === s) {
+                    Log.d("Keywee", "link ${pc.name}: no answer to a ping, dialling again")
+                    try { s.close() } catch (_: Exception) {}
+                }
+            } finally { checking = false }
+        }
+    }
 
     fun send(msg: ByteArray) {
         if (state == State.Connected) out.offer(msg)
@@ -64,6 +92,7 @@ class PcLink(
                 try {
                     run(host)
                     connected = true
+                    wasUp = false
                     backoff = 1000L
                     break
                 } catch (e: Protocol.HandshakeException) {
@@ -73,6 +102,8 @@ class PcLink(
                     break
                 } catch (e: Exception) {
                     Log.d("Keywee", "link $host: ${e.message}")
+                    // it was up and dropped (Wi-Fi change, PC asleep): retry soon, not after an old long wait
+                    if (wasUp) { wasUp = false; backoff = 500L; break }
                 }
             }
             if (!running) return
@@ -99,6 +130,9 @@ class PcLink(
             val queue = LinkedBlockingQueue<ByteArray>()
             queue.offer(Protocol.Msg(Protocol.M_NAME).str(deviceName).bytes())
             out = queue
+            lastRx = SystemClock.elapsedRealtime()
+            upSince = lastRx
+            wasUp = true
             setState(State.Connected)
             val writer = thread(name = "keywee-write", isDaemon = true) {
                 try {
@@ -116,6 +150,7 @@ class PcLink(
                     val len = Protocol.readLe32(input)
                     if (len < 25 || len > Protocol.MAX_FRAME + 24) break
                     val body = ByteArray(len).also { input.readFully(it) }
+                    lastRx = SystemClock.elapsedRealtime()
                     val plain = sess.open(body)
                     if (plain[0].toInt() == Protocol.M_NAME) pcName = Protocol.readStr(plain, 1).also { onState(this) }
                     else onMessage(this, plain)

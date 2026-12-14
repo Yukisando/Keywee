@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
 object Protocol {
     const val M_MOVE = 1; const val M_BUTTON = 2; const val M_WHEEL = 3; const val M_KEY = 4; const val M_CLIP = 5
     const val M_HELLO = 8; const val M_AUTH = 9; const val M_IMAGE = 10; const val M_TEXT = 11; const val M_NAME = 12
-    const val M_PING = 13
+    const val M_PING = 13; const val M_LATEST = 14
     const val VERSION = 2
     const val HELLO_SIZE = 1 + 4 + 1 + 32 + 16
     const val MAX_FRAME = 32 * 1024 * 1024
@@ -165,6 +165,9 @@ object Protocol {
     }
 
     /** Reads a .NET BinaryWriter string starting at [start]. */
+    fun le32At(b: ByteArray, i: Int): Int =
+        (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or ((b[i + 2].toInt() and 0xff) shl 16) or (b[i + 3].toInt() shl 24)
+
     fun readStr(b: ByteArray, start: Int): String {
         var n = 0; var shift = 0; var i = start
         while (true) {

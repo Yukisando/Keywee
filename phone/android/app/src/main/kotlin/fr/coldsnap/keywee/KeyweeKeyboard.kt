@@ -125,6 +125,8 @@ class KeyweeKeyboard : InputMethodService() {
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
             InputType.TYPE_TEXT_VARIATION_URI)
         lastFix = null
+        if (!restarting) fixes.clear()
+        undo = null
         // Settings may have reset what Keywee learnt
         words.reload()
         panel?.visibility = View.GONE
@@ -387,8 +389,16 @@ class KeyweeKeyboard : InputMethodService() {
     // ---- typing aid ----
     private var smart = false
     /** The last autocorrection: one backspace right after it brings your word back (and Keywee keeps that word). */
-    private class Fix(val typed: String, val fixed: String, val after: String)
+    private class Fix(val typed: String, val fixed: String, val after: String, val start: Int = -1)
     private var lastFix: Fix? = null
+    /**
+     * The autocorrections made in this field, newest first, with where each one starts. Tap a corrected word (or
+     * just finish one) and the top row offers your word back; tapping it puts it back and Keywee learns it.
+     */
+    private val fixes = ArrayList<Fix>()
+    /** The correction the top row offers to undo right now, and the stretch of text it covers around the cursor. */
+    private class Undo(val fix: Fix, val before: Int, val after: Int, val withAfter: Boolean)
+    private var undo: Undo? = null
     private val words by lazy { MyWords(this) }
     /** Words autocorrect never changes: the ones you taught Keywee, and every word of your shortcuts. */
     private fun guarded(): Set<String> = words.learnt + Shortcuts.words(this)
@@ -457,11 +467,21 @@ class KeyweeKeyboard : InputMethodService() {
         val fix = if (word.lowercase() in mine) return false
             else if (decoder.known(word, mine)) decoder.accentFix(word, french) ?: return false
             else { val (centers, sx, sy) = v.aimCenters(); decoder.correct(word, tapsFor(word, v.wordTaps, centers), centers, sx, sy, french) ?: return false }
+        // where the word starts, so a later tap on it can still find it
+        val at = safe(-1) {
+            ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+                ?.let { if (it.selectionStart == it.selectionEnd) it.startOffset + it.selectionStart - word.length else -1 } ?: -1
+        }
         ic.beginBatchEdit()
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText(fix + after, 1)
         ic.endBatchEdit()
-        lastFix = Fix(word, fix, after)
+        lastFix = Fix(word, fix, after, at)
+        if (at >= 0) {
+            fixes.removeAll { it.start >= at } // anything there before has just been typed over
+            fixes.add(0, lastFix!!)
+            while (fixes.size > 20) fixes.removeAt(fixes.size - 1)
+        }
         return true
     }
 
@@ -480,10 +500,39 @@ class KeyweeKeyboard : InputMethodService() {
     /** The back arrow was tapped: the copies stay in the top row until this word is done. */
     private var suggestOff = false
 
+    /**
+     * A correction the cursor is on: inside or at the end of the corrected word, or just after the space (or sign)
+     * typed behind it. Its text must still be there, unchanged, at the same place.
+     */
+    private fun undoAtCursor(): Undo? {
+        val ic = currentInputConnection ?: return null
+        if (selStart < 0 || selStart != selEnd || draft != null || !smart) return null
+        for (f in fixes) {
+            if (f.start < 0) continue
+            val end = f.start + f.fixed.length
+            val withAfter = f.after.isNotEmpty() && selStart == end + f.after.length
+            if (!withAfter && selStart !in f.start..end) continue
+            val span = if (withAfter) f.fixed + f.after else f.fixed
+            val before = selStart - f.start
+            val after = span.length - before
+            val text = ic.getTextBeforeCursor(before, 0)?.toString().orEmpty() + ic.getTextAfterCursor(after, 0)?.toString().orEmpty()
+            if (text != span) continue
+            return Undo(f, before, after, withAfter)
+        }
+        return null
+    }
+
     private fun suggest() {
         keepChip = null
+        undo = null
         val v = view ?: return
         val ic = currentInputConnection
+        safe(null) { undoAtCursor() }?.let { u ->
+            undo = u
+            v.showCopies(false)
+            v.showSuggestions(listOf(u.fix.typed), u.fix.typed)
+            return
+        }
         // the copies show in the top row only while the field is empty (or you asked with the back arrow):
         // typing, it stays calm. They are always in the Clipboard tab (hold Space).
         val empty = draft == null && ic != null && ic.getTextBeforeCursor(64, 0).isNullOrBlank() && ic.getTextAfterCursor(64, 0).isNullOrBlank()
@@ -527,6 +576,22 @@ class KeyweeKeyboard : InputMethodService() {
     /** A suggestion tapped: it replaces the word being typed, a space after it. */
     fun pickSuggestion(w: String) {
         val ic = currentInputConnection ?: return
+        // your word back, in place of the correction you tapped; Keywee learns it and leaves it alone from now on
+        undo?.let { u ->
+            if (w != u.fix.typed) return@let
+            undo = null
+            fixes.remove(u.fix)
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(u.before, u.after)
+            ic.commitText(u.fix.typed + if (u.withAfter) u.fix.after else "", 1)
+            ic.endBatchEdit()
+            words.learn(u.fix.typed)
+            lastFix = null
+            pendingSpace = false
+            lastGlide = null
+            lastSpace = 0
+            return
+        }
         when {
             w == keepChip -> words.learn(w)
             w in Shortcuts.list(this) -> Shortcuts.used(this, w)
@@ -600,6 +665,7 @@ class KeyweeKeyboard : InputMethodService() {
             ic.deleteSurroundingText(fix.fixed.length + fix.after.length, 0)
             ic.commitText(fix.typed, 1)
             ic.endBatchEdit()
+            fixes.remove(fix)
             words.learn(fix.typed)
             return
         }

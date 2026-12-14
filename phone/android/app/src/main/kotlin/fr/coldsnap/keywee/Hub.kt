@@ -55,6 +55,9 @@ object Hub {
     private val main = Handler(Looper.getMainLooper())
     @Volatile var lastClipNote: String? = null; private set
     @Volatile private var running = false
+    /** When something was last copied on the phone itself (elapsedRealtime), 0 if not since the app started. */
+    @Volatile private var lastLocalCopy = 0L
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
     val isRunning get() = running
 
     fun init(c: Context) {
@@ -103,13 +106,28 @@ object Hub {
         running = true
         discovery.start()
         store.load().forEach { open(it) }
+        watchNetwork()
         changed()
+    }
+
+    /** Wi-Fi came back or changed: check the links now instead of waiting for a timeout. */
+    private fun watchNetwork() {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { main.postDelayed({ pokeAll() }, 500) }
+            override fun onLost(network: android.net.Network) { main.postDelayed({ pokeAll() }, 500) }
+        }
+        try { cm.registerDefaultNetworkCallback(cb); netCallback = cb } catch (_: Exception) {}
     }
 
     @Synchronized private fun stop() {
         running = false
         links.values.forEach { it.stop() }
         links.clear()
+        netCallback?.let { cb ->
+            try { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+        netCallback = null
         discovery.stop()
         changed()
     }
@@ -174,6 +192,7 @@ object Hub {
     /** Something copied on the phone: to every connected PC. False if it was already shared (or came from a PC). */
     fun share(item: ClipItem, except: PcLink? = null): Boolean {
         if (!remember(item.hash)) return false
+        if (except == null) lastLocalCopy = android.os.SystemClock.elapsedRealtime()
         addHistory(item, except?.pcName)
         val msg = clipMsg(item)
         val sent = links.values.filter { it !== except && it.state == PcLink.State.Connected }
@@ -204,12 +223,35 @@ object Hub {
     }
 
     private fun onMessage(from: PcLink, plain: ByteArray) {
+        if (plain[0].toInt() == Protocol.M_LATEST) { onLatest(from, plain); return }
         val item = when (plain[0].toInt()) {
             Protocol.M_CLIP -> ClipItem.text(Protocol.readStr(plain, 1))
             Protocol.M_IMAGE -> ClipItem.image(plain.copyOfRange(1, plain.size))
             else -> return
         }
         if (!share(item, except = from)) return // already seen: also stops echoes
+        main.post {
+            try { ClipboardBridge.write(app, item) } catch (_: Exception) {}
+            lastClipNote = (if (item.text != null) "Text" else "Picture") + " copied from ${from.pcName}"
+            changed()
+        }
+    }
+
+    /**
+     * The PC's latest copy, sent when the link comes up: it may have been made while the phone was asleep or the
+     * link was down. Already seen: nothing. Otherwise it joins the copies list, and goes on the phone's clipboard
+     * too when it is newer than anything copied on the phone (both ages are measured locally, no clock to agree on)
+     * and not older than 30 minutes.
+     */
+    private fun onLatest(from: PcLink, plain: ByteArray) {
+        if (plain.size < 6) return
+        val ageMs = Protocol.le32At(plain, 2).toLong().coerceAtLeast(0) * 1000
+        val item = if (plain[1].toInt() == 0) ClipItem.text(Protocol.readStr(plain, 6)) else ClipItem.image(plain.copyOfRange(6, plain.size))
+        val seen = synchronized(history) { history.any { it.item.hash == item.hash } }
+        if (seen || !remember(item.hash)) return
+        addHistory(item, from.pcName)
+        val sinceLocal = if (lastLocalCopy == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - lastLocalCopy
+        if (ageMs > 30 * 60_000L || ageMs >= sinceLocal) return
         main.post {
             try { ClipboardBridge.write(app, item) } catch (_: Exception) {}
             lastClipNote = (if (item.text != null) "Text" else "Picture") + " copied from ${from.pcName}"
