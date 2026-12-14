@@ -93,7 +93,7 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
     private var lastShiftTap = 0L
     private var shiftHeld = false
     private var typedWhileShiftHeld = false
-    // Symbols opened with ?123: one symbol typed and the letters come back. Held ?123: they come back on release.
+    // Symbols opened with ?123: one symbol typed and the letters come back (digits and ^ don't count). Held ?123: they come back on release.
     // (A field that opens on symbols, like a phone number, stays there.)
     private var symAutoBack = false
     private var symHeld = false
@@ -1035,10 +1035,13 @@ class KeyboardView(context: Context, private val ime: KeyweeKeyboard) : View(con
         else if (shift == Shift.ONCE) shift = Shift.OFF
         if (page != 0 && page != NUM) {
             if (symHeld) typedWhileSymHeld = true
-            else if (symAutoBack) { page = symFrom; symAutoBack = false }
+            // digits and ^ keep the symbols open (a number is several keys); the next real symbol still goes back
+            else if (symAutoBack && !staysOnSymbols(s)) { page = symFrom; symAutoBack = false }
         }
         invalidate()
     }
+
+    private fun staysOnSymbols(s: String) = s.isNotEmpty() && s.all { it.isDigit() || it == '^' }
 
     // last, so every field it fills (the aim table included) already exists
     init { loadHaptic() }
