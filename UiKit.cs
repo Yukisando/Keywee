@@ -68,6 +68,8 @@ sealed class ModernButton : Button
 {
     bool _hover, _press;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public bool Primary { get; set; }
+    // Red, for the one action that cannot be undone (Remove Keywee).
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public bool Danger { get; set; }
 
     public ModernButton()
     {
@@ -105,6 +107,7 @@ sealed class ModernButton : Button
         Color fill, text;
         Color? border;
         if (!Enabled) { fill = p.Control; border = p.ControlBorder; text = p.TextDisabled; }
+        else if (Danger) { fill = _press ? Color.FromArgb(150, 30, 20) : _hover ? Color.FromArgb(172, 36, 24) : Color.FromArgb(196, 43, 28); border = null; text = Color.White; }
         else if (Primary) { fill = _press ? p.AccentPressed : _hover ? p.AccentHover : p.Accent; border = null; text = p.OnAccent; }
         else { fill = _press ? p.ControlPressed : _hover ? p.ControlHover : p.Control; border = p.ControlBorder; text = _press ? p.TextSecondary : p.Text; }
         Ui.FillRounded(g, fill, border, r, 4 * s);

@@ -40,6 +40,8 @@ interface ISettingsHost
     UpdateInfo Updates { get; }
     Task CheckForUpdates(bool quiet = false);
     Task InstallUpdate();
+    bool Uninstalling { get; }
+    Task Uninstall();
     IReadOnlyList<PhoneHub.Phone> Phones { get; }
     int PhonePort { get; }
     IReadOnlyList<Remap> Remaps { get; }
@@ -75,7 +77,8 @@ sealed class SettingsForm : Form
         _flash = new() { AccessibleName = "Glow around the screen" }, _chime = new() { AccessibleName = "Play a chime" };
     readonly Pill _adminStatus = new(), _updateBadge = new();
     readonly Label _startupHint;
-    readonly ModernButton _elevate;
+    readonly ModernButton _elevate, _uninstallButton, _uninstallCancel, _uninstallGo;
+    readonly TableLayoutPanel _uninstallConfirm;
     readonly PeerList _peers = new() { EmptyText = "Looking for other computers running Keywee..." };
     readonly InputBox _address = new();
     readonly ModernSlider _rate = new() { Minimum = MotionPump.MinHz, Maximum = MotionPump.MaxHz, Step = 10, AccessibleName = "Mouse update rate" };
@@ -331,6 +334,32 @@ sealed class SettingsForm : Form
         Section(advLeft, "Updates", updates);
         _advRight = advRight;
         Section(advRight, "Performance", perf);
+
+        // Uninstall: one click shows what goes and what stays, a second (red) click does it.
+        var remove = new Card();
+        var removeLabel = Lbl("Remove Keywee from this PC", Theme.Body, false, 0, Padding.Empty);
+        removeLabel.Anchor = AnchorStyles.Left;
+        _uninstallButton = MakeButton("Uninstall...", false, (_, _) => ShowUninstallConfirm(true));
+        remove.Controls.Add(removeLabel, 0, 0);
+        remove.Controls.Add(_uninstallButton, 1, 0);
+        _uninstallConfirm = Column();
+        _uninstallConfirm.Margin = new Padding(0, 10, 0, 0);
+        _uninstallConfirm.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _uninstallConfirm.Visible = false;
+        _uninstallConfirm.Controls.Add(Lbl(
+            "Removes Start with Windows, Keywee's firewall rules, your settings and pairings, and Keywee.exe itself, " +
+            "then closes. Windows may ask for administrator permission. The phone app stays: remove it there.", Theme.Caption, true, Inner, Padding.Empty));
+        var confirmRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 10, 0, 0), Anchor = AnchorStyles.Right };
+        _uninstallCancel = MakeButton("Cancel", false, (_, _) => ShowUninstallConfirm(false));
+        _uninstallCancel.Margin = Padding.Empty;
+        _uninstallGo = MakeButton("Remove Keywee", false, async (_, _) => await _app.Uninstall());
+        _uninstallGo.Danger = true;
+        _uninstallGo.AccessibleName = "Remove Keywee now";
+        confirmRow.Controls.Add(_uninstallCancel);
+        confirmRow.Controls.Add(_uninstallGo);
+        _uninstallConfirm.Controls.Add(confirmRow);
+        Span(remove, _uninstallConfirm, 1);
+        Section(advRight, "Uninstall", remove);
         right.Controls.Add(_securitySection);
         PlaceSecurity();
 
@@ -531,6 +560,13 @@ sealed class SettingsForm : Form
 
     // ---- behaviour ----
 
+    void ShowUninstallConfirm(bool show)
+    {
+        _uninstallConfirm.Visible = show;
+        _uninstallButton.Visible = !show;
+        if (show) _uninstallCancel.Focus(); // so Enter does not remove it by accident
+    }
+
     void ShowAdvanced(bool show)
     {
         _advanced.Visible = show;
@@ -680,6 +716,8 @@ sealed class SettingsForm : Form
     public void RefreshState()
     {
         if (IsDisposed) return;
+        _uninstallGo.Enabled = _uninstallCancel.Enabled = !_app.Uninstalling;
+        _uninstallGo.Text = _app.Uninstalling ? "Removing..." : "Remove Keywee";
         // A passphrase changed elsewhere (Pair) shows here, unless the box holds the user's own edit.
         if (_app.Passphrase != _shownPass && Pairing.Normalize(_pass.Box.Text) == _shownPass) _pass.Box.Text = _app.Passphrase;
         _shownPass = _app.Passphrase;

@@ -153,6 +153,19 @@ as Settings; click one to open Settings. The (i) next to a section or option exp
 The only thing Keywee sends to GitHub is the request for the latest release (with a `Keywee/x.y.z`
 user agent).
 
+## Move or uninstall
+
+**Moving `Keywee.exe`** is fine: quit it from the tray, move it, start it from its new place. Your settings and
+pairings stay (they live in `%APPDATA%`). If **Start with Windows** was on, the new copy points it at its new place by
+itself (in administrator mode, the next time it runs as administrator). Windows asks once more to let it on the
+network, because firewall rules are made per exe path.
+
+**Uninstall**: Settings > Advanced settings > Uninstall > **Uninstall...**, then **Remove Keywee**. It removes the
+Start with Windows entry and administrator task, the firewall rules for this exe (and for old `keywee.exe` /
+`sharekm.exe` copies that no longer exist), `%APPDATA%\Keywee` (and `%APPDATA%\ShareKM`), and `Keywee.exe` itself
+with any `.new` / `.old` update leftovers, then closes. When the task or firewall rules exist, Windows asks once for
+administrator permission; saying no removes nothing. The phone app is uninstalled from the phone.
+
 ## Config
 
 `%APPDATA%\Keywee\config.json`, created on first run:

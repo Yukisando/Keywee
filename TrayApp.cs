@@ -375,6 +375,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     async Task InitAutostart()
     {
         await Task.Run(Autostart.MigrateLegacy);
+        await Task.Run(Autostart.RepairMoved);
         _autostartOn = await Task.Run(Autostart.IsEnabled);
         if (_autostartOn && Elevation.IsElevated)
         {
@@ -385,6 +386,29 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     }
 
     public bool IsElevated => Elevation.IsElevated;
+
+    bool _uninstalling;
+    public bool Uninstalling => _uninstalling;
+
+    public async Task Uninstall()
+    {
+        if (_uninstalling) return;
+        _uninstalling = true;
+        UpdateUi();
+        var (result, err) = await Task.Run(Uninstaller.RemoveAdminParts);
+        if (result != Uninstaller.Result.Done)
+        {
+            _uninstalling = false;
+            UpdateUi();
+            if (result == Uninstaller.Result.Cancelled) Balloon("Uninstall cancelled", "Nothing was removed.");
+            else ShowError(err!);
+            return;
+        }
+        _saveLater.Stop(); // Quit must not write the settings back
+        err = Uninstaller.RemoveUserParts();
+        if (err != null) ShowError(err);
+        Quit();
+    }
     public bool RunAsAdmin => _cfg.RunAsAdmin;
     public bool StartWithWindows => _autostartOn;
     public bool Relaunching => _relaunching;
