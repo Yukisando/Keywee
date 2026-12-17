@@ -178,6 +178,22 @@ static class Autostart
         catch { }
     }
 
+    // The exe was moved: the Run entry still points at the old place, so Windows silently starts nothing at sign-in.
+    // Point it at this copy, but only when the old file is gone (a second copy elsewhere, like a dev build, must not
+    // take the entry over). The administrator task is rewritten by an elevated start (TrayApp.InitAutostart).
+    public static void RepairMoved()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (key?.GetValue(TaskName) is not string v) return;
+            var old = v.Trim().Trim('"');
+            if (old.Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) || File.Exists(old)) return;
+            key.SetValue(TaskName, $"\"{Environment.ProcessPath}\"");
+        }
+        catch { }
+    }
+
     public static bool LegacyTaskExists() => Schtasks(["/Query", "/TN", LegacyName]).code == 0;
 
     // Returns an error message, or null when done.
