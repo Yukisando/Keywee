@@ -238,10 +238,6 @@ sealed class SettingsForm : Form
         _chime.CheckedChanged += (_, _) => _app.SetActiveCues(_flash.Checked, _chime.Checked);
         Span(general, ToggleRow("Glow when switching here", _flash, 12), 3);
         Span(general, ToggleRow("Sound when switching here", _chime, 12), 4);
-        _middleClose.CheckedChanged += (_, _) => _app.SetMiddleClickCloses(_middleClose.Checked);
-        Span(general, ToggleRow("Middle-click closes taskbar apps", _middleClose, 12,
-            "A middle click on an app in this PC's taskbar closes it, like Close window in its right-click menu, instead of opening it a second time. " +
-            "An app with several windows on one button closes them all."), 5);
         // Key remaps: a shortcut typed on this keyboard becomes a character or another shortcut. Edited in its own window.
         var remapRow = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = new Padding(0, 12, 0, 0), Anchor = AnchorStyles.Left | AnchorStyles.Right };
         remapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -252,7 +248,7 @@ sealed class SettingsForm : Form
         editRemaps.Anchor = AnchorStyles.Right;
         remapRow.Controls.Add(remapText, 0, 0);
         remapRow.Controls.Add(editRemaps, 1, 0);
-        Span(general, remapRow, 6);
+        Span(general, remapRow, 5);
         Section(right, "General", general, first: true);
 
         var updates = new Card();
@@ -341,6 +337,13 @@ sealed class SettingsForm : Form
         Section(advLeft, "Updates", updates);
         _advRight = advRight;
         Section(advRight, "Performance", perf);
+
+        var taskbar = new Card();
+        _middleClose.CheckedChanged += (_, _) => _app.SetMiddleClickCloses(_middleClose.Checked);
+        Span(taskbar, ToggleRow("Middle-click closes apps", _middleClose, 0,
+            "A middle click on an app in this PC's taskbar closes it, like Close window in its right-click menu, instead of opening it a second time. " +
+            "An app with several windows on one button closes them all."), 0);
+        Section(advRight, "Taskbar", taskbar);
 
         // Uninstall: one click shows what goes and what stays, a second (red) click does it.
         var remove = new Card();

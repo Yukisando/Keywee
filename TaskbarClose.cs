@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -19,20 +20,84 @@ static class TaskbarClose
         return ClassOf(root) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" ? root : IntPtr.Zero;
     }
 
-    // Returns at once. When there is nothing to close there (a pinned app that is not running, empty space, the tray
-    // icons), the click is played back so Windows does what it always does with it.
+    sealed record Target(List<IntPtr> Windows, List<Process> Processes);
+
+    // The last click, to spot a double click (UI thread only).
+    static Task<Target>? _last;
+    static long _lastAt;
+    static Native.POINT _lastPt;
+
+    // Returns at once. One click closes. A second one right after it ends the task, for an app that will not close:
+    // always the app of the first click, as the buttons may have moved up by then. When there is nothing to close
+    // there (a pinned app that is not running, empty space, the tray icons), the click is played back so Windows
+    // does what it always does with it.
     public static void MiddleClick(Native.POINT pt)
     {
-        var t = new Thread(() =>
+        long now = Environment.TickCount64;
+        bool again = _last != null && now - _lastAt <= SystemInformation.DoubleClickTime
+            && Math.Abs(pt.x - _lastPt.x) <= 12 && Math.Abs(pt.y - _lastPt.y) <= 12;
+        (_lastAt, _lastPt) = (now, pt);
+        if (again)
         {
-            var windows = new List<IntPtr>();
-            try { windows = WindowsAt(pt); } catch { }
-            if (windows.Count == 0) Native.ReplayMiddleClick();
-            foreach (var w in windows) PostMessage(w, 0x112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
+            _last!.ContinueWith(t =>
+            {
+                if (t.Result.Windows.Count == 0) Native.ReplayMiddleClick();
+                foreach (var p in t.Result.Processes) try { p.Kill(); } catch { } // gone already, or an administrator's
+            }, TaskScheduler.Default);
+            return;
+        }
+        var found = new TaskCompletionSource<Target>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _last = found.Task;
+        var thread = new Thread(() =>
+        {
+            var target = new Target([], []);
+            try
+            {
+                target.Windows.AddRange(WindowsAt(pt));
+                target.Processes.AddRange(ProcessesOf(target.Windows)); // before closing: a window that is gone has none
+            }
+            catch { }
+            if (target.Windows.Count == 0) Native.ReplayMiddleClick();
+            foreach (var w in target.Windows) PostMessage(w, 0x112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
+            found.SetResult(target);
         }) { IsBackground = true, Name = "Taskbar close" };
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
     }
+
+    // The apps to end. Never Windows itself: Explorer is also the taskbar and desktop, and the frame around Store
+    // apps is shared by all of them (the app is the CoreWindow inside it).
+    static List<Process> ProcessesOf(List<IntPtr> windows)
+    {
+        var pids = new HashSet<uint>();
+        foreach (var w in windows)
+        {
+            GetWindowThreadProcessId(Real(w), out var pid);
+            pids.Add(pid);
+            if (ClassOf(w) == "ApplicationFrameWindow")
+                EnumChildWindows(w, (c, _) =>
+                {
+                    if (ClassOf(c) == "Windows.UI.Core.CoreWindow" && GetWindowThreadProcessId(c, out var app) != 0) pids.Add(app);
+                    return true;
+                }, 0);
+        }
+        pids.Remove(0);
+        pids.Remove((uint)Environment.ProcessId);
+        var list = new List<Process>();
+        foreach (var pid in pids)
+            try
+            {
+                var p = Process.GetProcessById((int)pid);
+                if (p.ProcessName.ToLowerInvariant() is "explorer" or "applicationframehost" or "dwm" or "csrss") continue;
+                try { _ = p.SafeHandle; } catch { } // held open, so its ID cannot pass to another process meanwhile
+                list.Add(p);
+            }
+            catch { }
+        return list;
+    }
+
+    // While an app hangs, Windows shows a "(Not Responding)" stand-in window of its own: the app's window behind it.
+    static IntPtr Real(IntPtr h) => HungWindowFromGhostWindow(h) is var real && real != IntPtr.Zero ? real : h;
 
     internal static List<IntPtr> WindowsAt(Native.POINT pt)
     {
@@ -49,7 +114,7 @@ static class TaskbarClose
             // Windows 11 says which kind of button it is: "Window: 0x400e6" (one window, buttons not combined) or
             // "Appid: ..." (all the app's windows). Windows 10 gives the bare app ID for both.
             if (id.StartsWith("Window: 0x", StringComparison.OrdinalIgnoreCase))
-                return long.TryParse(id[10..], NumberStyles.HexNumber, null, out var h) && HasButton((IntPtr)h) ? [(IntPtr)h] : [];
+                return long.TryParse(id[10..], NumberStyles.HexNumber, null, out var h) && IsWindow((IntPtr)h) ? [(IntPtr)h] : [];
             bool wholeApp = id.StartsWith("Appid:", StringComparison.OrdinalIgnoreCase);
             if (wholeApp) id = id[6..].Trim();
             if (id.Length == 0) continue;
@@ -96,7 +161,7 @@ static class TaskbarClose
         var resolver = (IApplicationResolver)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("660b90c8-73a9-4b58-8cae-355b7f55341b"))!)!;
         var list = new List<(IntPtr, string)>();
         foreach (var h in handles)
-            if (resolver.GetAppIDForWindow(h, out var p, out _, out _, out _) >= 0 && p != IntPtr.Zero)
+            if (resolver.GetAppIDForWindow(Real(h), out var p, out _, out _, out _) >= 0 && p != IntPtr.Zero)
             {
                 list.Add((h, Marshal.PtrToStringUni(p)!));
                 Marshal.FreeCoTaskMem(p);
@@ -136,6 +201,10 @@ static class TaskbarClose
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string? title);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn, nint param);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc fn, nint param);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr HungWindowFromGhostWindow(IntPtr ghost);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern nint GetWindowLongPtr(IntPtr hwnd, int index);

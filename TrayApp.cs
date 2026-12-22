@@ -20,7 +20,7 @@ sealed class Config
     public bool FlashOnActive { get; set; } = true;
     public bool ChimeOnActive { get; set; } = true;
     // A middle click on a taskbar button closes the app instead of opening another copy. See TaskbarClose.
-    public bool MiddleClickCloses { get; set; }
+    public bool MiddleClickCloses { get; set; } = true;
     // Key remaps (Settings > General > Key remaps): a chord typed on this PC's keyboard becomes text or another chord.
     public List<Dictionary<string, string>> Remaps => Remap.WriteAll(RemapList);
     [JsonIgnore] public List<Remap> RemapList { get; set; } = [];
