@@ -135,6 +135,15 @@ static class Native
         }
     }
 
+    // Marks a middle click that already went through the taskbar check, so the mouse hook lets it pass.
+    public static readonly UIntPtr ReplayMark = 0x4B57;
+
+    public static void ReplayMiddleClick()
+    {
+        foreach (var flag in new[] { MIDDLEDOWN, MIDDLEUP })
+            Send(new INPUT { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = flag, extra = ReplayMark } } });
+    }
+
     public static void InjectWheel(int delta, bool horizontal) =>
         Mouse(horizontal ? HWHEEL : WHEEL, data: unchecked((uint)delta));
 

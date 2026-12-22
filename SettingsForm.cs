@@ -20,6 +20,8 @@ interface ISettingsHost
     SecurityState Security { get; }
     Task<string?> ApplyPassphrase(string text);
     void SetMouseRate(int hz);
+    bool MiddleClickCloses { get; }
+    void SetMiddleClickCloses(bool on);
     bool FlashOnActive { get; }
     bool ChimeOnActive { get; }
     void SetActiveCues(bool flash, bool chime);
@@ -74,7 +76,8 @@ sealed class SettingsForm : Form
     readonly InputBox _pass = new();
     readonly Card _security = new();
     readonly ToggleSwitch _admin = new() { AccessibleName = "Run as administrator" }, _startup = new() { AccessibleName = "Start with Windows" },
-        _flash = new() { AccessibleName = "Glow around the screen" }, _chime = new() { AccessibleName = "Play a chime" };
+        _flash = new() { AccessibleName = "Glow around the screen" }, _chime = new() { AccessibleName = "Play a chime" },
+        _middleClose = new() { AccessibleName = "Middle-click closes apps on the taskbar" };
     readonly Pill _adminStatus = new(), _updateBadge = new();
     readonly Label _startupHint;
     readonly ModernButton _elevate, _uninstallButton, _uninstallCancel, _uninstallGo;
@@ -335,6 +338,13 @@ sealed class SettingsForm : Form
         _advRight = advRight;
         Section(advRight, "Performance", perf);
 
+        var taskbar = new Card();
+        _middleClose.CheckedChanged += (_, _) => _app.SetMiddleClickCloses(_middleClose.Checked);
+        Span(taskbar, ToggleRow("Middle-click closes apps", _middleClose, 0,
+            "A middle click on an app in this PC's taskbar closes it, like Close window in its right-click menu, instead of opening it a second time. " +
+            "An app with several windows on one button closes them all."), 0);
+        Section(advRight, "Taskbar", taskbar);
+
         // Uninstall: one click shows what goes and what stays, a second (red) click does it.
         var remove = new Card();
         var removeLabel = Lbl("Remove Keywee from this PC", Theme.Body, false, 0, Padding.Empty);
@@ -435,13 +445,12 @@ sealed class SettingsForm : Form
     }
 
     // A label on the left and a switch on the right, across the whole card.
-    static TableLayoutPanel ToggleRow(string text, ToggleSwitch toggle, int top)
+    static TableLayoutPanel ToggleRow(string text, ToggleSwitch toggle, int top, string? info = null)
     {
         var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Margin = new Padding(0, top, 0, 0), Anchor = AnchorStyles.Left | AnchorStyles.Right };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var label = Lbl(text, Theme.Body, false, 0, Padding.Empty);
-        label.Anchor = AnchorStyles.Left;
+        var label = Labeled(text, info, Theme.Body, Padding.Empty);
         toggle.Anchor = AnchorStyles.Right;
         toggle.Margin = new Padding(8, 0, 0, 0);
         row.Controls.Add(label, 0, 0);
@@ -761,6 +770,7 @@ sealed class SettingsForm : Form
         _startup.SetSilently(_app.StartWithWindows);
         _flash.SetSilently(_app.FlashOnActive);
         _chime.SetSilently(_app.ChimeOnActive);
+        _middleClose.SetSilently(_app.MiddleClickCloses);
         _startupHint.Text = !_app.StartWithWindows ? "Keywee is not started when you sign in."
             : _app.RunAsAdmin && _app.IsElevated ? "Starts as administrator when you sign in (scheduled task, no prompt)."
             : pending ? "Starts when you sign in, without administrator rights until you restart it as administrator."
