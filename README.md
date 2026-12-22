@@ -76,6 +76,10 @@ orange = this PC's keyboard and mouse go to the other PC, blue = the other PC is
   from, and it applies at once.
 - **Disconnect** (next to the computer under **Connected**) drops the link and stops this PC accepting it until you
   press **Turn on** or restart Keywee.
+- **Middle-click closes taskbar apps** (Settings > General, off by default): a middle click on a running app in
+  this PC's taskbar closes it, like **Close window** in its right-click menu, instead of opening a second instance.
+  If one button stands for several windows, they all close (apps still ask about unsaved work). Pinned apps that are
+  not running open as usual. Closing apps that run as administrator needs **Run as administrator** (below).
 - **Start with Windows** (tray menu, or Settings > General) starts Keywee when you sign in.
 
 ## Your phone (Android)

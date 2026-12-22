@@ -19,6 +19,8 @@ sealed class Config
     // Cues when this PC's screen becomes the one the keyboard and mouse drive. See ActiveCue.
     public bool FlashOnActive { get; set; } = true;
     public bool ChimeOnActive { get; set; } = true;
+    // A middle click on a taskbar button closes the app instead of opening another copy. See TaskbarClose.
+    public bool MiddleClickCloses { get; set; }
     // Key remaps (Settings > General > Key remaps): a chord typed on this PC's keyboard becomes text or another chord.
     public List<Dictionary<string, string>> Remaps => Remap.WriteAll(RemapList);
     [JsonIgnore] public List<Remap> RemapList { get; set; } = [];
@@ -71,6 +73,7 @@ sealed class Config
                     case "runasadmin": c.RunAsAdmin = Bool(v, c.RunAsAdmin); break;
                     case "flashonactive": c.FlashOnActive = Bool(v, c.FlashOnActive); break;
                     case "chimeonactive": c.ChimeOnActive = Bool(v, c.ChimeOnActive); break;
+                    case "middleclickcloses": c.MiddleClickCloses = Bool(v, c.MiddleClickCloses); break;
                     case "remaps": c.RemapList = Remap.ReadAll(v); break;
                     case "lastversion" when v.ValueKind == JsonValueKind.String: c.LastVersion = v.GetString()!; break;
                 }
@@ -128,6 +131,7 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
     readonly Dictionary<Color, Icon> _icons = [];
     readonly HashSet<(ushort vk, ushort scan, bool ext)> _keysDown = [];
     readonly HashSet<int> _buttonsDown = [];
+    bool _taskbarMiddle; // a middle press on the taskbar was taken: its release is ours too
     readonly MotionPump _motion;
     readonly ActiveCue _cue = new();
     readonly System.Windows.Forms.Timer _saveLater = new() { Interval = 600 };
@@ -610,6 +614,14 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
 
     public int MouseRateHz => _motion.RateHz;
 
+    public bool MiddleClickCloses => _cfg.MiddleClickCloses;
+
+    public void SetMiddleClickCloses(bool on)
+    {
+        _cfg.MiddleClickCloses = on;
+        _cfg.Save();
+    }
+
     public bool FlashOnActive => _cfg.FlashOnActive;
     public bool ChimeOnActive => _cfg.ChimeOnActive;
 
@@ -1072,6 +1084,27 @@ sealed class TrayApp : ApplicationContext, ISettingsHost
                 default: Native.InjectWheel((short)(ev.mouseData >> 16), (int)wParam == Native.WM_MOUSEHWHEEL); break;
             }
             return 1;
+        }
+        // Clicks injected by the other PC or a phone count too: they are clicks on this PC's taskbar.
+        if (code >= 0 && (int)wParam is Native.WM_MBUTTONDOWN or Native.WM_MBUTTONUP && (_taskbarMiddle || _cfg.MiddleClickCloses))
+        {
+            var ev = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
+            if (ev.extra != Native.ReplayMark)
+            {
+                bool press = (int)wParam == Native.WM_MBUTTONDOWN, injected = (ev.flags & Native.LLMHF_INJECTED) != 0;
+                if (press) _taskbarMiddle = false; // a release can go missing
+                if (press && (!_forwarding || injected) && TaskbarClose.IsTaskbar(ev.pt))
+                {
+                    _taskbarMiddle = true;
+                    return 1;
+                }
+                if (!press && _taskbarMiddle)
+                {
+                    _taskbarMiddle = false;
+                    if (TaskbarClose.IsTaskbar(ev.pt)) TaskbarClose.MiddleClick(ev.pt); // dragged off it: cancelled
+                    return 1;
+                }
+            }
         }
         if (code < 0 || !_forwarding) return Native.CallNextHookEx(_mouseHook, code, wParam, lParam);
         _mouseAt = Environment.TickCount64;
