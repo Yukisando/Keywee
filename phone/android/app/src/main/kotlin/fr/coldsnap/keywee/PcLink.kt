@@ -109,7 +109,7 @@ class PcLink(
             if (!running) return
             if (state == State.Connected || !connected) setState(if (problem != null && state == State.Failed) State.Failed else State.Connecting)
             synchronized(wake) { try { (wake as Object).wait(backoff) } catch (_: InterruptedException) {} }
-            backoff = (backoff * 2).coerceAtMost(15_000L)
+            backoff = (backoff * 2).coerceAtMost(60_000L) // opening the keyboard or the app dials at once (poke)
         }
     }
 

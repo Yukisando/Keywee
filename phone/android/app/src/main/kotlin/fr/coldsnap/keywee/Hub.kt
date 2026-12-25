@@ -73,7 +73,13 @@ object Hub {
         if (::app.isInitialized) return
         app = c.applicationContext
         store = PcStore(app)
-        discovery = Discovery(app) { changed() }
+        discovery = Discovery(app) { changed(); links.values.forEach { it.poke() } }
+        val f = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply {
+            addAction(android.content.Intent.ACTION_SCREEN_ON); addAction(android.content.Intent.ACTION_USER_PRESENT)
+        }
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) = refresh(screenOff = i.action == android.content.Intent.ACTION_SCREEN_OFF)
+        }, f)
     }
 
     val hasPcs: Boolean get() = store.load().isNotEmpty()
@@ -92,17 +98,37 @@ object Hub {
         get() = Settings.Global.getString(app.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
 
     // Who needs the links: the keyboard (when it is the one in use), else the background service, and the app
-    // while it is open. They stay up while anyone does.
+    // while it is open. They stay up while anyone does and the phone is unlocked: locked, Keywee does nothing at all
+    // (his ask, 2026-12-25, it drained the battery). The PC sends its latest copy again on every connect.
     private val owners = HashSet<String>()
 
     @Synchronized fun acquire(owner: String) {
         owners += owner
-        if (hasPcs) start()
+        refresh()
+    }
+
+    private fun unlocked() = app.getSystemService(android.os.PowerManager::class.java).isInteractive &&
+        !app.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+
+    /** Links up or down, by who needs them and whether the phone is unlocked. */
+    @Synchronized private fun refresh(screenOff: Boolean = false) {
+        if (owners.isEmpty() || screenOff || !unlocked()) stop()
+        else if (hasPcs) start()
+        else if ("app" in owners) listen() // nothing paired yet: the app lists the PCs it hears
+    }
+
+    private val stopListening = Runnable { synchronized(this) { if ("app" !in owners) discovery.stop() } }
+    /** Hears the PCs' beacons for a moment (one may have a new address), or as long as the app is open. */
+    private fun listen() {
+        discovery.start()
+        main.removeCallbacks(stopListening)
+        main.postDelayed(stopListening, 20_000)
     }
 
     @Synchronized fun release(owner: String) {
         owners -= owner
         if (owners.isEmpty()) stop()
+        else if (owner == "app") main.postDelayed(stopListening, 20_000)
     }
 
     /** True when the Keywee keyboard is the phone's keyboard in use. */
@@ -113,7 +139,7 @@ object Hub {
     @Synchronized private fun start() {
         if (running) return
         running = true
-        discovery.start()
+        listen()
         store.load().forEach { open(it) }
         watchNetwork()
         changed()
@@ -130,6 +156,9 @@ object Hub {
     }
 
     @Synchronized private fun stop() {
+        main.removeCallbacks(stopListening)
+        discovery.stop()
+        if (!running) return
         running = false
         links.values.forEach { it.stop() }
         links.clear()
@@ -137,16 +166,28 @@ object Hub {
             try { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(cb) } catch (_: Exception) {}
         }
         netCallback = null
-        discovery.stop()
         changed()
     }
 
     private fun open(pc: Pc) {
         links.remove(pc.id)?.stop()
-        links[pc.id] = PcLink(pc, store.deviceId, deviceName, { discovery.addressesOf(pc.name) }, { changed() }, ::onMessage)
+        links[pc.id] = PcLink(pc, store.deviceId, deviceName, { discovery.addressesOf(pc.name) }, { changed(); if (it.state == PcLink.State.Connected) sendUnsent(it) }, ::onMessage)
     }
 
-    fun pokeAll() = links.values.forEach { it.poke() }
+    /** The keyboard or the app opened, or the network changed: check the links now. */
+    @Synchronized fun pokeAll() {
+        refresh()
+        if (!running) return
+        if (connectedCount() < links.size) listen()
+        links.values.forEach { it.poke() }
+    }
+
+    /** Copied on the phone while the link was still coming up (just unlocked): goes out as soon as it is. */
+    private var unsent: Pair<ClipItem, Long>? = null
+    private fun sendUnsent(to: PcLink) {
+        val (item, at) = synchronized(this) { unsent.also { unsent = null } } ?: return
+        if (android.os.SystemClock.elapsedRealtime() - at < 30_000) to.send(clipMsg(item))
+    }
 
     /** Pairs from a QR payload or the manual form. Derives the key off the main thread; [done] gets an error or null. */
     fun pair(req: PairRequest, done: (String?) -> Unit) {
@@ -207,6 +248,7 @@ object Hub {
         val sent = links.values.filter { it !== except && it.state == PcLink.State.Connected }
         sent.forEach { it.send(msg) }
         if (except == null) {
+            synchronized(this) { unsent = if (sent.isEmpty()) item to lastLocalCopy else null }
             lastClipNote = (if (item.text != null) "Text" else "Picture") + if (sent.isEmpty()) " not sent: no PC connected" else " sent to " + sent.joinToString { it.pcName }
             changed()
         }

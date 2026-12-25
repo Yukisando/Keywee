@@ -16,26 +16,32 @@ class Discovery(private val context: Context, private val onChange: () -> Unit) 
     data class Seen(val name: String, val address: String, val pcPort: Int, val at: Long)
 
     private val seen = ConcurrentHashMap<String, Seen>()
-    @Volatile private var running = false
-    private var socket: DatagramSocket? = null
+    /** The listening now going on; a stopped one never comes back, even if its thread is slow to end. */
+    private class Run { @Volatile var on = true; @Volatile var socket: DatagramSocket? = null }
+    private var run: Run? = null
     private var lock: WifiManager.MulticastLock? = null
 
     val pcs: List<Seen> get() = seen.values.filter { System.currentTimeMillis() - it.at < 10_000 }.sortedBy { it.name.lowercase() }
 
     fun addressesOf(name: String): List<String> = pcs.filter { it.name.equals(name, ignoreCase = true) }.map { it.address }
 
-    fun start() {
-        if (running) return
-        running = true
+    /**
+     * Listens until [stop]. The multicast lock lets all of the Wi-Fi's chatter through to the phone and keeps waking
+     * it (his battery, 2026-12-25): only ever hold it for a short while, never with the phone locked. See Hub.listen.
+     */
+    @Synchronized fun start() {
+        if (run != null) return
+        val r = Run().also { run = it }
         lock = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
             .createMulticastLock("keywee-discovery").apply { setReferenceCounted(false); acquire() }
         thread(name = "keywee-discovery", isDaemon = true) {
-            while (running) {
+            while (r.on) {
                 try {
                     val s = DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(Protocol.DISCOVERY_PORT)) }
-                    socket = s
+                    r.socket = s
+                    if (!r.on) s.close()
                     val buf = ByteArray(600)
-                    while (running) {
+                    while (r.on) {
                         val p = DatagramPacket(buf, buf.size)
                         s.receive(p)
                         val parts = String(p.data, 0, p.length, Charsets.UTF_8).split('|', limit = 4)
@@ -43,18 +49,21 @@ class Discovery(private val context: Context, private val onChange: () -> Unit) 
                         val port = parts[2].toIntOrNull() ?: continue
                         val before = seen[parts[1]]
                         seen[parts[1]] = Seen(parts[3].take(64), p.address.hostAddress ?: continue, port, System.currentTimeMillis())
-                        if (before == null || before.address != p.address.hostAddress) onChange()
+                        if (before == null || before.address != p.address.hostAddress || System.currentTimeMillis() - before.at > 10_000) onChange()
                     }
                 } catch (_: Exception) {
-                    if (running) Thread.sleep(3000)
+                    if (r.on) Thread.sleep(3000)
                 }
             }
         }
     }
 
-    fun stop() {
-        running = false
-        try { socket?.close() } catch (_: Exception) {}
+    @Synchronized fun stop() {
+        val r = run ?: return
+        run = null
+        r.on = false
+        try { r.socket?.close() } catch (_: Exception) {}
         try { lock?.release() } catch (_: Exception) {}
+        lock = null
     }
 }

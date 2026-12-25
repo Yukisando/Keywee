@@ -73,6 +73,7 @@ class KeyweeService : Service() {
     private var lastText: String? = null
 
     private fun update() {
+        if (!Hub.isRunning) return // locked: nothing to say
         val text = Hub.summary()
         if (text == lastText) return
         lastText = text
